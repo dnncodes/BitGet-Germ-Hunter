@@ -1,0 +1,417 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // =========================================================================
+    // Helper Functions (Core Auth, Ownership, Validation)
+    // =========================================================================
+
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isAuthenticated() && request.auth.uid == userId;
+    }
+
+    function isAdmin() {
+      return isAuthenticated() && (
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid)) ||
+        (
+          request.auth.token.email in ["thengigidavid@gmail.com", "dnncodes@gmail.com"] &&
+          request.auth.token.email_verified == true
+        )
+      );
+    }
+
+    function isValidId(id) {
+      return id is string &&
+        id.size() >= 1 &&
+        id.size() <= 128 &&
+        !id.matches('.*[/\\.].*') &&
+        id != '.' &&
+        id != '..';
+    }
+
+    function isNonEmptyString(val, maxLen) {
+      return val is string && val.size() >= 1 && val.size() <= maxLen;
+    }
+
+    function isBoundedString(val, maxLen) {
+      return val is string && val.size() <= maxLen;
+    }
+
+    // =========================================================================
+    // Entity Validators
+    // =========================================================================
+
+    function isValidUserProfile(data, userId) {
+      let requiredFields = [
+        'uid', 'email', 'tier', 'scanCountToday', 'lastScanReset',
+        'bitgetConnected', 'createdAt', 'updatedAt'
+      ];
+      let allowedFields = [
+        'uid', 'email', 'displayName', 'photoURL', 'tier', 'scanCountToday',
+        'lastScanReset', 'riskBudgetUsd', 'maxDrawdownPct', 'bitgetConnected',
+        'bitgetMaskedKey', 'bitgetEnvironment', 'createdAt', 'updatedAt'
+      ];
+
+      return data.keys().hasAll(requiredFields) &&
+        data.keys().hasOnly(allowedFields) &&
+        data.uid == userId &&
+        isNonEmptyString(data.email, 320) &&
+        (!('displayName' in data) || isBoundedString(data.displayName, 100)) &&
+        (!('photoURL' in data) || isBoundedString(data.photoURL, 500)) &&
+        data.tier in ['FREE', 'PRO', 'ELITE'] &&
+        data.scanCountToday is number &&
+        data.scanCountToday >= 0 &&
+        data.scanCountToday <= 10000 &&
+        isNonEmptyString(data.lastScanReset, 64) &&
+        (!('riskBudgetUsd' in data) || (data.riskBudgetUsd is number && data.riskBudgetUsd >= 0 && data.riskBudgetUsd <= 1000000)) &&
+        (!('maxDrawdownPct' in data) || (data.maxDrawdownPct is number && data.maxDrawdownPct >= 0 && data.maxDrawdownPct <= 100)) &&
+        data.bitgetConnected is bool &&
+        (!('bitgetMaskedKey' in data) || isBoundedString(data.bitgetMaskedKey, 64)) &&
+        (!('bitgetEnvironment' in data) || data.bitgetEnvironment in ['live', 'demo', 'none']) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidWatchlistItem(data, userId) {
+      let requiredFields = [
+        'userId', 'contractAddress', 'chain', 'ticker', 'tokenName',
+        'isActive', 'createdAt', 'updatedAt'
+      ];
+      let allowedFields = [
+        'userId', 'contractAddress', 'chain', 'ticker', 'tokenName',
+        'bitgetSymbol', 'targetEntryPrice', 'targetTakeProfit', 'stopLoss',
+        'asymmetricScore', 'notes', 'isActive', 'createdAt', 'updatedAt'
+      ];
+
+      return data.keys().hasAll(requiredFields) &&
+        data.keys().hasOnly(allowedFields) &&
+        data.userId == userId &&
+        isNonEmptyString(data.contractAddress, 128) &&
+        isNonEmptyString(data.chain, 32) &&
+        isNonEmptyString(data.ticker, 32) &&
+        isNonEmptyString(data.tokenName, 120) &&
+        (!('bitgetSymbol' in data) || isBoundedString(data.bitgetSymbol, 32)) &&
+        (!('targetEntryPrice' in data) || (data.targetEntryPrice is number && data.targetEntryPrice >= 0)) &&
+        (!('targetTakeProfit' in data) || (data.targetTakeProfit is number && data.targetTakeProfit >= 0)) &&
+        (!('stopLoss' in data) || (data.stopLoss is number && data.stopLoss >= 0)) &&
+        (!('asymmetricScore' in data) || (data.asymmetricScore is number && data.asymmetricScore >= 0 && data.asymmetricScore <= 100)) &&
+        (!('notes' in data) || isBoundedString(data.notes, 1000)) &&
+        data.isActive is bool &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidTradeRecord(data, userId) {
+      let requiredFields = [
+        'userId', 'orderId', 'clientOid', 'symbol', 'side', 'orderType',
+        'price', 'size', 'totalUsd', 'status', 'isRealAccount',
+        'executedAt', 'createdAt'
+      ];
+      let allowedFields = [
+        'userId', 'orderId', 'clientOid', 'symbol', 'ticker', 'contractAddress',
+        'chain', 'side', 'orderType', 'price', 'size', 'totalUsd', 'feesUsd',
+        'stopLossPrice', 'takeProfitPrice', 'realizedPnlUsd', 'status',
+        'isRealAccount', 'executedAt', 'createdAt'
+      ];
+
+      return data.keys().hasAll(requiredFields) &&
+        data.keys().hasOnly(allowedFields) &&
+        data.userId == userId &&
+        isNonEmptyString(data.orderId, 80) &&
+        isNonEmptyString(data.clientOid, 64) &&
+        isNonEmptyString(data.symbol, 32) &&
+        (!('ticker' in data) || isBoundedString(data.ticker, 24)) &&
+        (!('contractAddress' in data) || isBoundedString(data.contractAddress, 128)) &&
+        (!('chain' in data) || isBoundedString(data.chain, 32)) &&
+        data.side in ['buy', 'sell'] &&
+        data.orderType in ['limit', 'market'] &&
+        data.price is number && data.price > 0 &&
+        data.size is number && data.size > 0 &&
+        data.totalUsd is number && data.totalUsd > 0 && data.totalUsd <= 100000 &&
+        (!('feesUsd' in data) || (data.feesUsd is number && data.feesUsd >= 0)) &&
+        (!('stopLossPrice' in data) || (data.stopLossPrice is number && data.stopLossPrice >= 0)) &&
+        (!('takeProfitPrice' in data) || (data.takeProfitPrice is number && data.takeProfitPrice >= 0)) &&
+        (!('realizedPnlUsd' in data) || data.realizedPnlUsd is number) &&
+        data.status in ['FILLED', 'PARTIAL', 'OPEN', 'CANCELLED', 'FAILED'] &&
+        data.isRealAccount is bool &&
+        data.executedAt is timestamp &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidReviewQueueItem(data) {
+      let requiredFields = [
+        'tokenAddress', 'chain', 'symbol', 'tokenName', 'reason',
+        'status', 'submittedBy', 'description', 'createdAt', 'updatedAt'
+      ];
+      let allowedFields = [
+        'tokenAddress', 'chain', 'symbol', 'tokenName', 'reason', 'status',
+        'submittedBy', 'reviewerUid', 'reviewerName', 'primarySource',
+        'primaryValue', 'secondarySource', 'secondaryValue', 'deviationPct',
+        'description', 'notes', 'createdAt', 'updatedAt'
+      ];
+
+      return data.keys().hasAll(requiredFields) &&
+        data.keys().hasOnly(allowedFields) &&
+        isNonEmptyString(data.tokenAddress, 128) &&
+        isNonEmptyString(data.chain, 32) &&
+        isNonEmptyString(data.symbol, 32) &&
+        isNonEmptyString(data.tokenName, 120) &&
+        data.reason in [
+          'price_discrepancy', 'liquidity_discrepancy', 'honeypot_flag',
+          'unlock_anomaly', 'ungrounded_narrative', 'bitget_divergence'
+        ] &&
+        data.status in ['pending', 'approved', 'rejected'] &&
+        isNonEmptyString(data.submittedBy, 128) &&
+        (!('reviewerUid' in data) || isBoundedString(data.reviewerUid, 128)) &&
+        (!('reviewerName' in data) || isBoundedString(data.reviewerName, 100)) &&
+        (!('primarySource' in data) || isBoundedString(data.primarySource, 64)) &&
+        (!('primaryValue' in data) || isBoundedString(data.primaryValue, 128)) &&
+        (!('secondarySource' in data) || isBoundedString(data.secondarySource, 64)) &&
+        (!('secondaryValue' in data) || isBoundedString(data.secondaryValue, 128)) &&
+        (!('deviationPct' in data) || (data.deviationPct is number && data.deviationPct >= 0 && data.deviationPct <= 100000)) &&
+        isNonEmptyString(data.description, 1000) &&
+        (!('notes' in data) || isBoundedString(data.notes, 1000)) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidScanRun(data, runId) {
+      let requiredFields = [
+        'runId', 'startedAt', 'expiresAt', 'status', 'trigger',
+        'universeCount', 'qualifiedCount', 'createdAt'
+      ];
+      let allowedFields = [
+        'runId', 'startedAt', 'completedAt', 'expiresAt', 'status', 'trigger',
+        'config', 'sourceHealth', 'universeCount', 'qualifiedCount', 'watchCount',
+        'conflictedCount', 'disqualifiedCount', 'topSymbol', 'errorMessage', 'createdAt'
+      ];
+
+      return data.keys().hasAll(requiredFields) &&
+        data.keys().hasOnly(allowedFields) &&
+        data.runId == runId &&
+        isNonEmptyString(data.startedAt, 64) &&
+        (!('completedAt' in data) || data.completedAt == null || isBoundedString(data.completedAt, 64)) &&
+        isNonEmptyString(data.expiresAt, 64) &&
+        data.status in ['RUNNING', 'COMPLETED', 'PARTIAL', 'FAILED'] &&
+        data.trigger in ['SCHEDULED', 'MANUAL'] &&
+        data.universeCount is number && data.universeCount >= 0 && data.universeCount <= 5000 &&
+        data.qualifiedCount is number && data.qualifiedCount >= 0 && data.qualifiedCount <= 5000 &&
+        (!('watchCount' in data) || (data.watchCount is number && data.watchCount >= 0 && data.watchCount <= 5000)) &&
+        (!('conflictedCount' in data) || (data.conflictedCount is number && data.conflictedCount >= 0 && data.conflictedCount <= 5000)) &&
+        (!('disqualifiedCount' in data) || (data.disqualifiedCount is number && data.disqualifiedCount >= 0 && data.disqualifiedCount <= 5000)) &&
+        (!('topSymbol' in data) || data.topSymbol == null || isBoundedString(data.topSymbol, 32)) &&
+        (!('errorMessage' in data) || data.errorMessage == null || isBoundedString(data.errorMessage, 1000)) &&
+        (!('config' in data) || data.config is map) &&
+        (!('sourceHealth' in data) || data.sourceHealth is map) &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidGermSnapshot(data, snapshotId) {
+      let requiredFields = [
+        'id', 'runId', 'tokenId', 'symbol', 'name', 'chain', 'contractAddress',
+        'fetchedAt', 'expiresAt', 'priceUsd', 'liquidityUsd', 'marketCapUsd',
+        'quantScore', 'qualScore', 'compositeScore', 'status', 'createdAt'
+      ];
+      let allowedFields = [
+        'id', 'runId', 'tokenId', 'symbol', 'name', 'chain', 'contractAddress',
+        'pairAddress', 'quoteSymbol', 'dexId', 'pairUrl', 'discoveryOrigin',
+        'fetchedAt', 'expiresAt', 'priceUsd', 'secondaryPriceUsd', 'sourceDivergencePct',
+        'priceChange1hPct', 'priceChange24hPct', 'priceChange7dPct',
+        'volume24hUsd', 'liquidityUsd', 'marketCapUsd', 'fdvUsd',
+        'holderConcentrationPct', 'unlockRiskScore', 'securityRiskScore',
+        'quantScore', 'quantBreakdown', 'qualScore', 'compositeScore', 'rank',
+        'status', 'disqualificationReasons', 'antiFloodFlags',
+        'tradePlan', 'groundedNarrative', 'provenance', 'verifiedExchangeListings', 'createdAt'
+      ];
+
+      return data.keys().hasAll(requiredFields) &&
+        data.keys().hasOnly(allowedFields) &&
+        data.id == snapshotId &&
+        isNonEmptyString(data.runId, 80) &&
+        isNonEmptyString(data.tokenId, 160) &&
+        isNonEmptyString(data.symbol, 32) &&
+        isNonEmptyString(data.name, 120) &&
+        isNonEmptyString(data.chain, 32) &&
+        isNonEmptyString(data.contractAddress, 128) &&
+        isNonEmptyString(data.fetchedAt, 64) &&
+        isNonEmptyString(data.expiresAt, 64) &&
+        data.priceUsd is number && data.priceUsd >= 0 &&
+        data.liquidityUsd is number && data.liquidityUsd >= 0 &&
+        data.marketCapUsd is number && data.marketCapUsd >= 0 &&
+        data.quantScore is number && data.quantScore >= 0 && data.quantScore <= 100 &&
+        data.qualScore is number && data.qualScore >= 0 && data.qualScore <= 100 &&
+        data.compositeScore is number && data.compositeScore >= 0 && data.compositeScore <= 100 &&
+        (!('rank' in data) || data.rank == null || (data.rank is number && data.rank >= 1 && data.rank <= 5000)) &&
+        data.status in ['QUALIFIED', 'WATCH', 'DISQUALIFIED', 'CONFLICTED'] &&
+        (!('disqualificationReasons' in data) || (data.disqualificationReasons is list && data.disqualificationReasons.size() <= 30)) &&
+        (!('antiFloodFlags' in data) || (data.antiFloodFlags is list && data.antiFloodFlags.size() <= 20)) &&
+        (!('verifiedExchangeListings' in data) || (data.verifiedExchangeListings is list && data.verifiedExchangeListings.size() <= 30)) &&
+        (!('provenance' in data) || data.provenance is map) &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidAlertDelivery(data, alertId) {
+      let requiredFields = [
+        'alertId', 'dedupKey', 'runId', 'tokenId', 'symbol', 'tier',
+        'channel', 'payloadHash', 'deliveryStatus', 'createdAt'
+      ];
+      let allowedFields = [
+        'alertId', 'dedupKey', 'runId', 'tokenId', 'symbol', 'tier',
+        'channel', 'payloadHash', 'payloadPreview', 'deliveryStatus',
+        'errorMessage', 'createdAt', 'deliveredAt'
+      ];
+
+      return data.keys().hasAll(requiredFields) &&
+        data.keys().hasOnly(allowedFields) &&
+        data.alertId == alertId &&
+        isNonEmptyString(data.dedupKey, 200) &&
+        isNonEmptyString(data.runId, 80) &&
+        isNonEmptyString(data.tokenId, 160) &&
+        isNonEmptyString(data.symbol, 32) &&
+        data.tier in ['RANK_1', 'TOP_3', 'WATCHLIST_TRIGGER'] &&
+        data.channel in ['TELEGRAM', 'WEB', 'PUSH'] &&
+        isNonEmptyString(data.payloadHash, 128) &&
+        (!('payloadPreview' in data) || isBoundedString(data.payloadPreview, 1000)) &&
+        data.deliveryStatus in ['SENT', 'SKIPPED_DUPLICATE', 'FAILED', 'DRY_RUN'] &&
+        (!('errorMessage' in data) || data.errorMessage == null || isBoundedString(data.errorMessage, 500)) &&
+        (!('deliveredAt' in data) || data.deliveredAt == null || isBoundedString(data.deliveredAt, 64)) &&
+        data.createdAt is timestamp;
+    }
+
+    // =========================================================================
+    // Collection Rules
+    // =========================================================================
+
+    match /admins/{userId} {
+      allow read: if isOwner(userId) || isAdmin();
+      allow write: if false;
+    }
+
+    match /test/connection {
+      allow get: if true;
+      allow list, write: if false;
+    }
+
+    match /users/{userId} {
+      allow get: if isOwner(userId) || isAdmin();
+      allow list: if isAdmin();
+
+      allow create: if isOwner(userId) &&
+        isValidId(userId) &&
+        isValidUserProfile(request.resource.data, userId) &&
+        request.resource.data.tier == 'FREE' &&
+        request.resource.data.createdAt == request.time &&
+        request.resource.data.updatedAt == request.time;
+
+      allow update: if (isOwner(userId) || isAdmin()) &&
+        isValidUserProfile(request.resource.data, userId) &&
+        request.resource.data.uid == resource.data.uid &&
+        request.resource.data.createdAt == resource.data.createdAt &&
+        request.resource.data.updatedAt == request.time &&
+        (isAdmin() || request.resource.data.tier == resource.data.tier);
+
+      allow delete: if isAdmin();
+
+      match /watchlists/{watchlistId} {
+        allow read: if isOwner(userId) || isAdmin();
+
+        allow create: if isOwner(userId) &&
+          isValidId(watchlistId) &&
+          isValidWatchlistItem(request.resource.data, userId) &&
+          request.resource.data.createdAt == request.time &&
+          request.resource.data.updatedAt == request.time;
+
+        allow update: if isOwner(userId) &&
+          isValidWatchlistItem(request.resource.data, userId) &&
+          request.resource.data.userId == resource.data.userId &&
+          request.resource.data.createdAt == resource.data.createdAt &&
+          request.resource.data.updatedAt == request.time;
+
+        allow delete: if isOwner(userId) || isAdmin();
+      }
+
+      match /trades/{tradeId} {
+        allow read: if isOwner(userId) || isAdmin();
+
+        allow create: if isOwner(userId) &&
+          isValidId(tradeId) &&
+          isValidTradeRecord(request.resource.data, userId) &&
+          request.resource.data.createdAt == request.time;
+
+        allow update: if isOwner(userId) &&
+          isValidTradeRecord(request.resource.data, userId) &&
+          request.resource.data.userId == resource.data.userId &&
+          request.resource.data.orderId == resource.data.orderId &&
+          request.resource.data.clientOid == resource.data.clientOid &&
+          request.resource.data.symbol == resource.data.symbol &&
+          request.resource.data.side == resource.data.side &&
+          request.resource.data.price == resource.data.price &&
+          request.resource.data.size == resource.data.size &&
+          request.resource.data.totalUsd == resource.data.totalUsd &&
+          request.resource.data.createdAt == resource.data.createdAt;
+
+        allow delete: if isAdmin();
+      }
+    }
+
+    match /review_queue/{reviewId} {
+      allow read: if isAuthenticated();
+
+      allow create: if isAuthenticated() &&
+        isValidId(reviewId) &&
+        isValidReviewQueueItem(request.resource.data) &&
+        request.resource.data.submittedBy == request.auth.uid &&
+        request.resource.data.status == 'pending' &&
+        request.resource.data.createdAt == request.time &&
+        request.resource.data.updatedAt == request.time;
+
+      allow update: if isAdmin() &&
+        isValidReviewQueueItem(request.resource.data) &&
+        request.resource.data.submittedBy == resource.data.submittedBy &&
+        request.resource.data.createdAt == resource.data.createdAt &&
+        request.resource.data.updatedAt == request.time;
+
+      allow delete: if isAdmin();
+    }
+
+    match /scan_runs/{runId} {
+      allow read: if isAuthenticated();
+
+      allow create, update: if isAdmin() &&
+        isValidId(runId) &&
+        isValidScanRun(request.resource.data, runId);
+
+      allow delete: if isAdmin();
+    }
+
+    match /germ_snapshots/{snapshotId} {
+      allow read: if isAuthenticated();
+
+      allow create, update: if isAdmin() &&
+        isValidId(snapshotId) &&
+        isValidGermSnapshot(request.resource.data, snapshotId);
+
+      allow delete: if isAdmin();
+    }
+
+    match /alert_deliveries/{alertId} {
+      allow read: if isAdmin();
+
+      allow create: if isAdmin() &&
+        isValidId(alertId) &&
+        isValidAlertDelivery(request.resource.data, alertId);
+
+      allow update, delete: if false;
+    }
+
+    // Default deny for all unspecified paths
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

@@ -1,0 +1,199 @@
+@import "tailwindcss";
+
+@layer base {
+  :root {
+    --bg-primary: #0A0A0A;
+    --bg-card: #121212;
+    --bg-inner: #1A1A1A;
+    --border-main: #333333;
+    --border-subtle: #222222;
+    --gold-accent: #D4AF37;
+    --matrix-green: #00FF41;
+    --text-primary: #E0E0E0;
+    --text-muted: #888888;
+  }
+
+  body {
+    background-color: #0A0A0A;
+    color: #E0E0E0;
+    font-feature-settings: "cv02", "cv03", "cv04", "cv11";
+  }
+
+  /* Custom technical scrollbars */
+  ::-webkit-scrollbar {
+    width: 6px;
+    height: 6px;
+  }
+  ::-webkit-scrollbar-track {
+    background: #0A0A0A;
+  }
+  ::-webkit-scrollbar-thumb {
+    background: #333333;
+    border-radius: 2px;
+  }
+  ::-webkit-scrollbar-thumb:hover {
+    background: #D4AF37;
+  }
+}
+
+/* Terminal Visual Haptic Feedback Keyframes & Classes */
+@keyframes hapticGreenPulse {
+  0% {
+    background-color: rgba(0, 255, 65, 0.4);
+    box-shadow: 0 0 25px rgba(0, 255, 65, 0.6), inset 0 0 15px rgba(0, 255, 65, 0.3);
+    transform: scale(0.99);
+  }
+  50% {
+    background-color: rgba(0, 255, 65, 0.15);
+    box-shadow: 0 0 15px rgba(0, 255, 65, 0.3);
+  }
+  100% {
+    background-color: transparent;
+    box-shadow: none;
+    transform: scale(1);
+  }
+}
+
+@keyframes hapticRedPulse {
+  0% {
+    background-color: rgba(239, 68, 68, 0.4);
+    box-shadow: 0 0 25px rgba(239, 68, 68, 0.6), inset 0 0 15px rgba(239, 68, 68, 0.3);
+    transform: translateX(-2px);
+  }
+  25% {
+    transform: translateX(2px);
+  }
+  50% {
+    transform: translateX(-1px);
+    background-color: rgba(239, 68, 68, 0.15);
+  }
+  100% {
+    background-color: transparent;
+    box-shadow: none;
+    transform: translateX(0);
+  }
+}
+
+@keyframes hapticGoldPulse {
+  0% {
+    background-color: rgba(212, 175, 55, 0.45);
+    box-shadow: 0 0 30px rgba(212, 175, 55, 0.7), inset 0 0 20px rgba(212, 175, 55, 0.4);
+    transform: scale(1.01);
+  }
+  50% {
+    background-color: rgba(212, 175, 55, 0.2);
+    box-shadow: 0 0 18px rgba(212, 175, 55, 0.4);
+  }
+  100% {
+    background-color: transparent;
+    box-shadow: none;
+    transform: scale(1);
+  }
+}
+
+@keyframes hapticScanWave {
+  0% {
+    background-color: rgba(0, 255, 65, 0.3);
+    box-shadow: 0 0 20px rgba(0, 255, 65, 0.5);
+  }
+  100% {
+    background-color: transparent;
+    box-shadow: none;
+  }
+}
+
+.haptic-flash-green {
+  animation: hapticGreenPulse 0.45s ease-out forwards;
+}
+
+.haptic-flash-red {
+  animation: hapticRedPulse 0.45s ease-out forwards;
+}
+
+.haptic-flash-gold {
+  animation: hapticGoldPulse 0.45s ease-out forwards;
+}
+
+.haptic-flash-scan {
+  animation: hapticScanWave 0.45s ease-out forwards;
+}
+
+/* Scanning Progress Bar & Terminal Laser Animations */
+@keyframes scanStripes {
+  0% {
+    background-position: 0 0;
+  }
+  100% {
+    background-position: 40px 0;
+  }
+}
+
+@keyframes scanLaserGlow {
+  0%, 100% {
+    opacity: 0.8;
+    filter: drop-shadow(0 0 6px rgba(0, 255, 65, 0.8));
+  }
+  50% {
+    opacity: 1;
+    filter: drop-shadow(0 0 14px rgba(212, 175, 55, 1));
+  }
+}
+
+@keyframes scanPulseIndicator {
+  0%, 100% {
+    transform: scale(1);
+    opacity: 1;
+  }
+  50% {
+    transform: scale(1.15);
+    opacity: 0.7;
+  }
+}
+
+.scan-progress-striped {
+  background-image: linear-gradient(
+    45deg,
+    rgba(255, 255, 255, 0.15) 25%,
+    transparent 25%,
+    transparent 50%,
+    rgba(255, 255, 255, 0.15) 50%,
+    rgba(255, 255, 255, 0.15) 75%,
+    transparent 75%,
+    transparent
+  );
+  background-size: 20px 20px;
+  animation: scanStripes 1s linear infinite;
+}
+
+.scan-laser-glow {
+  animation: scanLaserGlow 1.5s ease-in-out infinite;
+}
+
+.scan-pulse-dot {
+  animation: scanPulseIndicator 1.2s ease-in-out infinite;
+}
+
+/* Hide scrollbar utility for clean mobile scrolling */
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+
+@keyframes persistentAlertGlow {
+  0%, 100% {
+    box-shadow: 0 0 15px rgba(212, 175, 55, 0.4), inset 0 0 10px rgba(212, 175, 55, 0.15);
+    border-color: rgba(212, 175, 55, 0.9);
+  }
+  50% {
+    box-shadow: 0 0 30px rgba(212, 175, 55, 0.8), inset 0 0 20px rgba(212, 175, 55, 0.35);
+    border-color: #00FF41;
+  }
+}
+
+.card-alert-pulse {
+  animation: persistentAlertGlow 1.8s infinite ease-in-out;
+}
+

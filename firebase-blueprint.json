@@ -1,0 +1,214 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Authenticated hunter profile, risk configuration, scan quota tracking, and non-secret Bitget connection status.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "description": "Firebase Auth UID matching document ID" },
+        "email": { "type": "string", "description": "Verified account email address" },
+        "displayName": { "type": "string", "description": "User display name" },
+        "photoURL": { "type": "string", "description": "Avatar URL" },
+        "tier": { "type": "string", "enum": ["FREE", "PRO", "ELITE"], "description": "Subscription tier" },
+        "scanCountToday": { "type": "number", "description": "Daily AI scan counter" },
+        "lastScanReset": { "type": "string", "description": "ISO date of last daily quota reset" },
+        "riskBudgetUsd": { "type": "number", "description": "Maximum single allocation USD budget" },
+        "maxDrawdownPct": { "type": "number", "description": "Maximum daily drawdown percentage" },
+        "bitgetConnected": { "type": "boolean", "description": "Whether Bitget account gateway is actively linked" },
+        "bitgetMaskedKey": { "type": "string", "description": "Masked Bitget API key suffix/prefix (never raw secrets)" },
+        "bitgetEnvironment": { "type": "string", "enum": ["live", "demo", "none"], "description": "Active Bitget environment" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "tier", "scanCountToday", "lastScanReset", "bitgetConnected", "createdAt", "updatedAt"]
+    },
+    "WatchlistItem": {
+      "title": "WatchlistItem",
+      "description": "User-owned token radar watchlist entry with target entry, TP/SL levels, and Bitget pair reference.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Owner Firebase Auth UID" },
+        "contractAddress": { "type": "string", "description": "On-chain token contract address" },
+        "chain": { "type": "string", "description": "Blockchain network" },
+        "ticker": { "type": "string", "description": "Token ticker symbol" },
+        "tokenName": { "type": "string", "description": "Token full name" },
+        "bitgetSymbol": { "type": "string", "description": "Matched Bitget spot symbol if listed" },
+        "targetEntryPrice": { "type": "number" },
+        "targetTakeProfit": { "type": "number" },
+        "stopLoss": { "type": "number" },
+        "asymmetricScore": { "type": "number" },
+        "notes": { "type": "string" },
+        "isActive": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "contractAddress", "chain", "ticker", "tokenName", "isActive", "createdAt", "updatedAt"]
+    },
+    "TradePnlRecord": {
+      "title": "TradePnlRecord",
+      "description": "Executed Bitget Spot trade and realized PnL audit log scoped to the owner user.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Owner Firebase Auth UID" },
+        "orderId": { "type": "string", "description": "Bitget exchange order ID" },
+        "clientOid": { "type": "string", "description": "Idempotent client order ID" },
+        "symbol": { "type": "string", "description": "Spot trading pair symbol e.g. VIRTUALUSDT" },
+        "ticker": { "type": "string" },
+        "contractAddress": { "type": "string" },
+        "chain": { "type": "string" },
+        "side": { "type": "string", "enum": ["buy", "sell"] },
+        "orderType": { "type": "string", "enum": ["limit", "market"] },
+        "price": { "type": "number" },
+        "size": { "type": "number" },
+        "totalUsd": { "type": "number" },
+        "feesUsd": { "type": "number" },
+        "stopLossPrice": { "type": "number" },
+        "takeProfitPrice": { "type": "number" },
+        "realizedPnlUsd": { "type": "number" },
+        "status": { "type": "string", "enum": ["FILLED", "PARTIAL", "OPEN", "CANCELLED", "FAILED"] },
+        "isRealAccount": { "type": "boolean" },
+        "executedAt": { "type": "string", "format": "date-time" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "orderId", "clientOid", "symbol", "side", "orderType", "price", "size", "totalUsd", "status", "isRealAccount", "executedAt", "createdAt"]
+    },
+    "ReviewQueueItem": {
+      "title": "ReviewQueueItem",
+      "description": "Cross-source data discrepancy quarantine record audited by admins.",
+      "type": "object",
+      "properties": {
+        "tokenAddress": { "type": "string" },
+        "chain": { "type": "string" },
+        "symbol": { "type": "string" },
+        "tokenName": { "type": "string" },
+        "reason": {
+          "type": "string",
+          "enum": ["price_discrepancy", "liquidity_discrepancy", "honeypot_flag", "unlock_anomaly", "ungrounded_narrative", "bitget_divergence"]
+        },
+        "status": { "type": "string", "enum": ["pending", "approved", "rejected"] },
+        "submittedBy": { "type": "string" },
+        "reviewerUid": { "type": "string" },
+        "reviewerName": { "type": "string" },
+        "primarySource": { "type": "string" },
+        "primaryValue": { "type": "string" },
+        "secondarySource": { "type": "string" },
+        "secondaryValue": { "type": "string" },
+        "deviationPct": { "type": "number" },
+        "description": { "type": "string" },
+        "notes": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["tokenAddress", "chain", "symbol", "tokenName", "reason", "status", "submittedBy", "description", "createdAt", "updatedAt"]
+    },
+    "ScanRun": {
+      "title": "ScanRun",
+      "description": "Auditable live scan execution metadata, source health map, TTL expiry, and funnel counts.",
+      "type": "object",
+      "properties": {
+        "runId": { "type": "string" },
+        "startedAt": { "type": "string", "format": "date-time" },
+        "completedAt": { "type": "string", "format": "date-time" },
+        "expiresAt": { "type": "string", "format": "date-time" },
+        "status": { "type": "string", "enum": ["RUNNING", "COMPLETED", "PARTIAL", "FAILED"] },
+        "trigger": { "type": "string", "enum": ["SCHEDULED", "MANUAL"] },
+        "universeCount": { "type": "number" },
+        "qualifiedCount": { "type": "number" },
+        "watchCount": { "type": "number" },
+        "conflictedCount": { "type": "number" },
+        "disqualifiedCount": { "type": "number" },
+        "topSymbol": { "type": "string" },
+        "sourceHealth": { "type": "object" },
+        "config": { "type": "object" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["runId", "startedAt", "expiresAt", "status", "trigger", "universeCount", "qualifiedCount", "createdAt"]
+    },
+    "GermSnapshot": {
+      "title": "GermSnapshot",
+      "description": "TTL-governed quantitative token snapshot with hard gate verdict, universe-normalized scores, exact trade plan, grounded narrative, and per-field provenance.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "runId": { "type": "string" },
+        "tokenId": { "type": "string" },
+        "symbol": { "type": "string" },
+        "name": { "type": "string" },
+        "chain": { "type": "string" },
+        "contractAddress": { "type": "string" },
+        "pairAddress": { "type": "string" },
+        "quoteSymbol": { "type": "string" },
+        "dexId": { "type": "string" },
+        "fetchedAt": { "type": "string", "format": "date-time" },
+        "expiresAt": { "type": "string", "format": "date-time" },
+        "priceUsd": { "type": "number" },
+        "priceChange1hPct": { "type": "number" },
+        "priceChange24hPct": { "type": "number" },
+        "volume24hUsd": { "type": "number" },
+        "liquidityUsd": { "type": "number" },
+        "marketCapUsd": { "type": "number" },
+        "fdvUsd": { "type": "number" },
+        "securityRiskScore": { "type": "number" },
+        "quantScore": { "type": "number" },
+        "qualScore": { "type": "number" },
+        "compositeScore": { "type": "number" },
+        "rank": { "type": "number" },
+        "status": { "type": "string", "enum": ["QUALIFIED", "WATCH", "DISQUALIFIED", "CONFLICTED"] },
+        "disqualificationReasons": { "type": "array", "items": { "type": "string" } },
+        "antiFloodFlags": { "type": "array", "items": { "type": "string" } },
+        "provenance": { "type": "object" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "runId", "tokenId", "symbol", "name", "chain", "contractAddress", "fetchedAt", "expiresAt", "priceUsd", "liquidityUsd", "marketCapUsd", "quantScore", "qualScore", "compositeScore", "status", "createdAt"]
+    },
+    "AlertDelivery": {
+      "title": "AlertDelivery",
+      "description": "Deduplicated alert delivery audit record for Telegram, Web, and Push channels.",
+      "type": "object",
+      "properties": {
+        "alertId": { "type": "string" },
+        "dedupKey": { "type": "string" },
+        "runId": { "type": "string" },
+        "tokenId": { "type": "string" },
+        "symbol": { "type": "string" },
+        "tier": { "type": "string", "enum": ["RANK_1", "TOP_3", "WATCHLIST_TRIGGER"] },
+        "channel": { "type": "string", "enum": ["TELEGRAM", "WEB", "PUSH"] },
+        "payloadHash": { "type": "string" },
+        "payloadPreview": { "type": "string" },
+        "deliveryStatus": { "type": "string", "enum": ["SENT", "SKIPPED_DUPLICATE", "FAILED", "DRY_RUN"] },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["alertId", "dedupKey", "runId", "tokenId", "symbol", "tier", "channel", "payloadHash", "deliveryStatus", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Private user profile, quota state, and safe Bitget connection status."
+    },
+    "/users/{userId}/watchlists/{watchlistId}": {
+      "schema": { "$ref": "#/entities/WatchlistItem" },
+      "description": "User-scoped token watchlist items."
+    },
+    "/users/{userId}/trades/{tradeId}": {
+      "schema": { "$ref": "#/entities/TradePnlRecord" },
+      "description": "User-scoped Bitget trade & realized PnL records."
+    },
+    "/review_queue/{reviewId}": {
+      "schema": { "$ref": "#/entities/ReviewQueueItem" },
+      "description": "Token discrepancy quarantine & admin review queue."
+    },
+    "/scan_runs/{runId}": {
+      "schema": { "$ref": "#/entities/ScanRun" },
+      "description": "Canonical live scan runs with source health and TTL expiry (public read, admin-only write)."
+    },
+    "/germ_snapshots/{snapshotId}": {
+      "schema": { "$ref": "#/entities/GermSnapshot" },
+      "description": "TTL-governed quantitative token snapshots keyed by runId_tokenId (public read, admin-only write)."
+    },
+    "/alert_deliveries/{alertId}": {
+      "schema": { "$ref": "#/entities/AlertDelivery" },
+      "description": "Deduplicated alert delivery audit trail (admin-only read/create, immutable)."
+    }
+  }
+}

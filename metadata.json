@@ -1,0 +1,8 @@
+{
+  "name": "Remix Golden Germ Hunter v3.0",
+  "description": "On-chain alpha scanner, smart money sleuth, and qualitative-quantitative catalyst detector for 5x-100x asymmetric crypto opportunities.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

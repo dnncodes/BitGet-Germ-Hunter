@@ -1,0 +1,84 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Golden Germ Hunter v3.2</title>
+    <meta name="description" content="Production-grade, zero-trust crypto terminal featuring multi-factor ARRS scoring, GoPlus security audits, Model Context Protocol grounding, WebCrypto vault, and Bitget V2 automated execution." />
+    <meta property="og:title" content="Golden Germ Hunter v3.2" />
+    <meta property="og:description" content="Production-grade, zero-trust crypto terminal featuring multi-factor ARRS scoring, GoPlus security audits, Model Context Protocol grounding, WebCrypto vault, and Bitget V2 automated execution." />
+    <script>
+      (function() {
+        function isCrossOriginLocationError(errOrMsg) {
+          if (!errOrMsg) return false;
+          var str = '';
+          if (typeof errOrMsg === 'string') {
+            str = errOrMsg;
+          } else if (errOrMsg && errOrMsg.message) {
+            str = String(errOrMsg.message);
+          } else {
+            str = String(errOrMsg);
+          }
+          return (
+            str.indexOf('Blocked a frame with origin') !== -1 ||
+            str.indexOf('cross-origin frame') !== -1 ||
+            str.indexOf("'origin' from 'Location'") !== -1 ||
+            str.indexOf("property 'origin' from 'Location'") !== -1 ||
+            (str.indexOf('SecurityError') !== -1 && str.indexOf('Location') !== -1)
+          );
+        }
+
+        // Global DOM0 error handler - returning true suppresses browser reporting
+        var prevOnError = window.onerror;
+        window.onerror = function(message, source, lineno, colno, error) {
+          if (isCrossOriginLocationError(message) || isCrossOriginLocationError(error)) {
+            return true;
+          }
+          if (typeof prevOnError === 'function') {
+            return prevOnError.apply(this, arguments);
+          }
+          return false;
+        };
+
+        // DOM2 Error Event Listener (capture phase)
+        window.addEventListener('error', function(event) {
+          var msg = event ? (event.message || (event.error && event.error.message)) : '';
+          if (isCrossOriginLocationError(msg) || (event && isCrossOriginLocationError(event.error))) {
+            if (event.preventDefault) event.preventDefault();
+            if (event.stopPropagation) event.stopPropagation();
+            if (event.stopImmediatePropagation) event.stopImmediatePropagation();
+            return true;
+          }
+        }, true);
+
+        // Promise Rejection Event Listener
+        window.addEventListener('unhandledrejection', function(event) {
+          var reason = event ? event.reason : null;
+          var msg = reason ? (reason.message || String(reason)) : '';
+          if (isCrossOriginLocationError(msg) || isCrossOriginLocationError(reason)) {
+            if (event.preventDefault) event.preventDefault();
+            if (event.stopPropagation) event.stopPropagation();
+            if (event.stopImmediatePropagation) event.stopImmediatePropagation();
+            return true;
+          }
+        }, true);
+
+        // Suppress benign cross-origin frame access warnings in console.error
+        var origConsoleError = console.error;
+        console.error = function() {
+          for (var i = 0; i < arguments.length; i++) {
+            if (isCrossOriginLocationError(arguments[i])) {
+              return;
+            }
+          }
+          return origConsoleError.apply(console, arguments);
+        };
+      })();
+    </script>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>
+
