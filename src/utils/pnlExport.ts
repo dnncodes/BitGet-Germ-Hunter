@@ -1,5 +1,6 @@
 // src/utils/pnlExport.ts
 import { GoldenGerm } from '../types';
+import { buildSafeCsv } from './csvSanitizer';
 
 export interface PnLRecord {
   ticker: string;
@@ -17,7 +18,7 @@ export interface PnLRecord {
 }
 
 /**
- * Generate CSV string from array of Golden Germs
+ * Generate RFC 4180 CSV string with spreadsheet formula-injection neutralization
  */
 export function generateGemsCsv(gems: GoldenGerm[]): string {
   const headers = [
@@ -35,7 +36,7 @@ export function generateGemsCsv(gems: GoldenGerm[]): string {
     'Security Status',
     'Recommendation',
     'Entry Date',
-    'Exported At'
+    'Exported At',
   ];
 
   const nowIso = new Date().toISOString();
@@ -43,13 +44,13 @@ export function generateGemsCsv(gems: GoldenGerm[]): string {
   const rows = gems.map((gem) => {
     const entryPrice = (gem as any).entry_price || gem.current_price;
     const currentPrice = gem.current_price;
-    const pnl = entryPrice > 0 ? (((currentPrice - entryPrice) / entryPrice) * 100).toFixed(2) : '0.00';
+    const pnl = entryPrice > 0 ? Number((((currentPrice - entryPrice) / entryPrice) * 100).toFixed(2)) : 0;
 
     return [
-      `"${gem.ticker}"`,
-      `"${(gem.token_name || '').replace(/"/g, '""')}"`,
-      `"${gem.chain}"`,
-      `"${gem.contract_address}"`,
+      gem.ticker,
+      gem.token_name || '',
+      gem.chain,
+      gem.contract_address,
       entryPrice,
       currentPrice,
       pnl,
@@ -57,14 +58,14 @@ export function generateGemsCsv(gems: GoldenGerm[]): string {
       gem.market_cap || 0,
       gem.fdv || 0,
       gem.audit?.asymmetric_score ?? 'N/A',
-      `"${gem.audit?.honeypot_safe ? 'VERIFIED_SAFE' : 'FLAGGED'}"`,
-      `"${gem.ACTION?.recommendation || 'ACCUMULATE'}"`,
-      `"${gem.entry_date || ''}"`,
-      `"${nowIso}"`
-    ].join(',');
+      gem.audit?.honeypot_safe ? 'VERIFIED_SAFE' : 'FLAGGED',
+      gem.ACTION?.recommendation || 'WATCH',
+      gem.entry_date || '',
+      nowIso,
+    ];
   });
 
-  return [headers.join(','), ...rows].join('\n');
+  return buildSafeCsv(headers, rows);
 }
 
 /**

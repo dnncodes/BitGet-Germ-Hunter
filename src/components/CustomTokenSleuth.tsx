@@ -124,14 +124,14 @@ export const CustomTokenSleuth: React.FC = () => {
                 type="text"
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
-                placeholder="e.g. $SMESH, $NXUSD, $HYPR, 0x89f2a4b9c45019d9b626e2e04bc17d0c3451e941"
+                placeholder="Enter EVM contract (0x...) or Solana mint address to inspect live..."
                 className="w-full pl-9 pr-3 py-2 bg-black border border-[#333] text-xs font-mono text-white focus:outline-none focus:border-[#D4AF37] placeholder:text-gray-600"
               />
             </div>
             <button
               type="submit"
               disabled={isLoading || !query.trim()}
-              className="px-4 py-2 bg-[#D4AF37] hover:bg-[#c49f2f] text-black font-bold text-xs font-mono transition-all flex items-center justify-center space-x-1.5 disabled:opacity-50 border border-[#D4AF37]"
+              className="px-4 py-2 bg-[#D4AF37] hover:bg-[#c49f2f] text-black font-bold text-xs font-mono transition-all flex items-center justify-center space-x-1.5 disabled:opacity-50 border border-[#D4AF37] cursor-pointer"
             >
               {isLoading ? (
                 <>
@@ -147,18 +147,8 @@ export const CustomTokenSleuth: React.FC = () => {
             </button>
           </form>
 
-          {/* Quick preset chips */}
-          <div className="mt-2.5 flex items-center space-x-2 text-[10px] font-mono text-gray-500">
-            <span>PRESETS:</span>
-            {['$SMESH', '$NXUSD', '$HYPR', '$PENDLE', '$VIRTUAL'].map((t) => (
-              <button
-                key={t}
-                onClick={() => { setQuery(t); }}
-                className="text-[#D4AF37] hover:underline"
-              >
-                [{t}]
-              </button>
-            ))}
+          <div className="mt-2.5 text-[10px] font-mono text-gray-500">
+            Queries live DexScreener liquidity, GoPlus/RugCheck security telemetry, and RPC bytecode directly.
           </div>
         </div>
       </div>

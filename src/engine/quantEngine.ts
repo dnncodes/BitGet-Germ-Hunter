@@ -431,7 +431,8 @@ export function computePositionSizingAndKelly(input: RiskSizingInput): RiskSizin
   // PositionUSD_risk = RiskUSD / d_stop
   const riskBoundedPositionUsd = roundTo(riskUsd / stopDistanceFrac, 2);
 
-  // Payoff ratio b = AvgWinUSD / AvgLossUSD (derived from TP1/SL if not explicitly passed)
+  // Payoff ratio b = AvgWinUSD / AvgLossUSD (derived from TP1/SL if not explicitly passed, net of optional fee/slippage)
+  const feeSlipFrac = clamp(Number(input.feeAndSlippagePct || 0) / 100, 0, 0.15);
   let payoffRatioB =
     typeof input.payoffRatio === 'number' && Number.isFinite(input.payoffRatio) && input.payoffRatio > 0
       ? input.payoffRatio
@@ -441,8 +442,10 @@ export function computePositionSizingAndKelly(input: RiskSizingInput): RiskSizin
     typeof input.takeProfit1Price === 'number' &&
     input.takeProfit1Price > entryPrice
   ) {
-    const rewardFrac = (input.takeProfit1Price - entryPrice) / entryPrice;
-    if (rewardFrac > 0) payoffRatioB = rewardFrac / stopDistanceFrac;
+    const grossRewardFrac = (input.takeProfit1Price - entryPrice) / entryPrice;
+    const netRewardFrac = Math.max(0.0001, grossRewardFrac - feeSlipFrac);
+    const netStopFrac = stopDistanceFrac + feeSlipFrac;
+    if (netRewardFrac > 0 && netStopFrac > 0) payoffRatioB = netRewardFrac / netStopFrac;
   }
   payoffRatioB = roundTo(clamp(payoffRatioB, 0.25, 25), 3);
 
@@ -597,6 +600,22 @@ export function evaluateHardGates(
     isConflicted = true;
     disqualificationReasons.push(
       `PRICE_CONFLICT: Primary vs ${candidate.secondaryPriceSource || 'Bitget/secondary'} diverged by ${sourceDivergencePct.toFixed(1)}% (> ${config.maxSourceDivergencePct}% ceiling)`
+    );
+  }
+
+  const requireGoPlus = config.requireGoPlusVerified !== false;
+  if (candidate.securityAuditStatus === 'FAILED') {
+    disqualificationReasons.push(
+      'GOPLUS_AUDIT_FAILED: GoPlus Security audit request failed or errored (fail-closed block)'
+    );
+  } else if (
+    requireGoPlus &&
+    (candidate.securityAuditStatus === 'UNVERIFIED' ||
+      (candidate.securityAuditStatus === undefined &&
+        (candidate.isHoneypot === null || candidate.isHoneypot === undefined)))
+  ) {
+    disqualificationReasons.push(
+      'GOPLUS_AUDIT_REQUIRED: Verified GoPlus Security contract audit missing or incomplete (fail-closed block)'
     );
   }
 
@@ -1029,6 +1048,9 @@ export function evaluateAndScoreUniverse(
           ? Math.round(candidate.unlockRiskScore)
           : null,
       securityRiskScore: Math.round(clamp(candidate.securityRiskScore, 0, 100)),
+      securityAuditStatus:
+        candidate.securityAuditStatus ||
+        (candidate.isHoneypot === false ? 'VERIFIED' : 'UNVERIFIED'),
       quantScore,
       quantBreakdown,
       qualScore: 50,

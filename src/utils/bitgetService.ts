@@ -9,7 +9,7 @@ import {
   BitgetConnectionStatus
 } from '../types/bitget';
 import { GoldenGerm, BitgetGermMarketSnapshot } from '../types';
-import { auth, recordUserTrade } from '../firebase';
+import { auth, getFirebaseIdToken, recordUserTrade } from '../firebase';
 import { memoryVault } from './cryptoVault';
 import { webCryptoVault } from './webCryptoVault';
 import { bitgetDiagnosticService } from './bitgetDiagnosticService';
@@ -62,42 +62,15 @@ const DEFAULT_RULES: BitgetBotRule = {
   allowedChains: ['Base', 'Arbitrum', 'Solana', 'Ethereum']
 };
 
-const DEFAULT_DEMO_BALANCES: BitgetAccountBalance[] = [
-  { coin: 'USDT', available: 12500.0, frozen: 0, usdValue: 12500.0 },
-  { coin: 'USDC', available: 4200.0, frozen: 0, usdValue: 4200.0 },
-  { coin: 'VIRTUAL', available: 850.0, frozen: 0, usdValue: 1207.0 },
-  { coin: 'DEGEN', available: 45000.0, frozen: 0, usdValue: 378.0 },
-  { coin: 'PRIME', available: 65.0, frozen: 0, usdValue: 533.0 }
-];
+const DEFAULT_DEMO_BALANCES: BitgetAccountBalance[] = [];
 
-const INITIAL_DEMO_ORDERS: BitgetOrder[] = [
-  {
-    id: 'bg-ord-001',
-    clientOid: 'gg-snipe-virtual-01',
-    symbol: 'VIRTUALUSDT',
-    ticker: 'VIRTUAL',
-    side: 'buy',
-    orderType: 'limit',
-    price: 1.35,
-    size: 850,
-    totalUsd: 1147.5,
-    status: 'filled',
-    stopLossPrice: 1.15,
-    takeProfitPrice: 2.70,
-    takeProfit2Price: 6.75,
-    timestamp: Date.now() - 3600000 * 4,
-    filledAt: Date.now() - 3600000 * 4,
-    feeUsd: 1.14,
-    goldenGermId: 'gg-1',
-    triggerReason: 'Asymmetric Score 96/100 + Whale Inflow +$3.48M'
-  }
-];
+const INITIAL_DEMO_ORDERS: BitgetOrder[] = [];
 
 class BitgetService {
   private listeners: Array<() => void> = [];
   private connectionStatus: BitgetConnectionStatus = {
     status: 'checking',
-    latencyMs: 14,
+    latencyMs: 0,
     environment: 'demo',
     antiReplayTolerancePassed: true,
     message: 'Initializing Gateway...',
@@ -111,7 +84,6 @@ class BitgetService {
   private orderbookCache: Map<string, { data: any; expiresAt: number }> = new Map();
 
   constructor() {
-    // Initialize default storage if empty
     if (!localStorage.getItem(STORAGE_KEYS.BOT_RULES)) {
       localStorage.setItem(STORAGE_KEYS.BOT_RULES, JSON.stringify(DEFAULT_RULES));
     }
@@ -122,30 +94,7 @@ class BitgetService {
       localStorage.setItem(STORAGE_KEYS.ORDERS, JSON.stringify(INITIAL_DEMO_ORDERS));
     }
     if (!localStorage.getItem(STORAGE_KEYS.LOGS)) {
-      const initialLogs: BitgetExecutionLog[] = [
-        {
-          id: 'log-1',
-          timestamp: Date.now() - 14400000,
-          level: 'security',
-          message: 'Bitget Security Defense Engine Initialized. Verification policy: Read + Spot Trade ONLY. Withdrawals BLOCKED.',
-          hmacSignatureTruncated: 'HMAC_SHA256:7f4a...92c1'
-        },
-        {
-          id: 'log-2',
-          timestamp: Date.now() - 14350000,
-          level: 'info',
-          message: 'Connected to Bitget REST API V2 Gateway (Endpoint: https://api.bitget.com)',
-          hmacSignatureTruncated: 'NONCE_VERIFIED_12ms'
-        },
-        {
-          id: 'log-3',
-          timestamp: Date.now() - 14200000,
-          level: 'success',
-          message: 'Order #bg-ord-001 FILLED: BUY 850 VIRTUAL @ $1.35 ($1,147.50 USDT). Brackets attached: SL $1.15 (-14.8%), TP1 $2.70 (+100%), TP2 $6.75 (+400%).',
-          symbol: 'VIRTUALUSDT'
-        }
-      ];
-      localStorage.setItem(STORAGE_KEYS.LOGS, JSON.stringify(initialLogs));
+      localStorage.setItem(STORAGE_KEYS.LOGS, JSON.stringify([]));
     }
 
     // Initiate periodic health ping and data synchronization
@@ -1067,8 +1016,22 @@ class BitgetService {
     customTakeProfitPrice?: number;
     customTakeProfit2Price?: number;
     triggerReason?: string;
+    clientOid?: string;
+    runId?: string;
+    tokenId?: string;
   }): Promise<{ success: boolean; order?: BitgetOrder; error?: string }> {
-    const { gem, orderType, customUsdAmount, customStopLossPrice, customTakeProfitPrice, customTakeProfit2Price, triggerReason } = params;
+    const {
+      gem,
+      orderType,
+      customUsdAmount,
+      customStopLossPrice,
+      customTakeProfitPrice,
+      customTakeProfit2Price,
+      triggerReason,
+      clientOid: callerClientOid,
+      runId,
+      tokenId,
+    } = params;
     const creds = this.getCredentials();
     const rules = this.getBotRules();
     const pairConfig = this.getBitgetPairDetails(gem.ticker);
@@ -1094,17 +1057,16 @@ class BitgetService {
 
     if (!targetUsd || targetUsd <= 0) {
       if (rules.allocationType === 'percent_balance') {
-        targetUsd = (availableUsdt * (rules.allocationValue / 100));
+        targetUsd = availableUsdt * (rules.allocationValue / 100);
       } else {
         targetUsd = rules.allocationValue;
       }
     }
 
-    // Cap at maxSingleTradeUsd
     targetUsd = Math.min(targetUsd, rules.maxSingleTradeUsd);
 
-    if (targetUsd > availableUsdt) {
-      targetUsd = availableUsdt * 0.95; // Use max possible
+    if (this.isRealAccountActive && targetUsd > availableUsdt) {
+      targetUsd = availableUsdt * 0.95;
     }
 
     const minRequiredUsdt = Math.max(5, pairConfig.minTradeUSDT || 5);
@@ -1115,18 +1077,25 @@ class BitgetService {
     }
 
     const liveMkt = this.getLiveMarket(gem.ticker) || gem.bitget_market;
-    const price = (liveMkt?.listed && typeof liveMkt.lastPr === 'number' && liveMkt.lastPr > 0)
-      ? liveMkt.lastPr
-      : gem.current_price;
+    const price =
+      liveMkt?.listed && typeof liveMkt.lastPr === 'number' && liveMkt.lastPr > 0
+        ? liveMkt.lastPr
+        : gem.current_price;
     const size = Number((targetUsd / price).toFixed(pairConfig.sizeDecimals));
 
-    // Calculate Brackets
-    const slPrice = customStopLossPrice || Number((price * (1 + rules.stopLossPct / 100)).toFixed(pairConfig.priceDecimals));
-    const tp1Price = customTakeProfitPrice || Number((price * (1 + rules.takeProfit1Pct / 100)).toFixed(pairConfig.priceDecimals));
-    const tp2Price = customTakeProfit2Price || Number((price * (1 + rules.takeProfit2Pct / 100)).toFixed(pairConfig.priceDecimals));
+    const slPrice =
+      customStopLossPrice || Number((price * (1 + rules.stopLossPct / 100)).toFixed(pairConfig.priceDecimals));
+    const tp1Price =
+      customTakeProfitPrice || Number((price * (1 + rules.takeProfit1Pct / 100)).toFixed(pairConfig.priceDecimals));
+    const tp2Price =
+      customTakeProfit2Price || Number((price * (1 + rules.takeProfit2Pct / 100)).toFixed(pairConfig.priceDecimals));
 
-    // Validate and sanitize outgoing order payload using Zod schema
-    const clientOid = `gg_${Date.now().toString(36)}_${Math.random().toString(36).substring(2, 7)}`;
+    // Preserve deterministic caller clientOid when supplied (enables Firestore idempotency)
+    const clientOid =
+      callerClientOid && callerClientOid.trim().length >= 6
+        ? callerClientOid.trim()
+        : `gg_${Date.now().toString(36)}_${Math.random().toString(36).substring(2, 7)}`;
+
     const validationResult = sanitizeAndValidateOrderPayload({
       symbol: pairConfig.symbol,
       side: 'buy',
@@ -1140,7 +1109,7 @@ class BitgetService {
       takeProfit2Price: tp2Price,
       goldenGermId: gem.id,
       triggerReason: triggerReason || `Asymmetric Score ${gem.audit.asymmetric_score}/100 (${gem.ACTION.recommendation})`,
-      slippageTolerancePct: rules.slippageTolerancePct || 1.5
+      slippageTolerancePct: rules.slippageTolerancePct || 1.5,
     });
 
     if (!validationResult.isValid || !validationResult.sanitized) {
@@ -1149,10 +1118,13 @@ class BitgetService {
       return { success: false, error: err };
     }
 
-    // Call server endpoint (handles server-side secrets or request credentials securely)
     try {
       const payload: Record<string, any> = {
-        ...validationResult.sanitized
+        ...validationResult.sanitized,
+        clientOid,
+        runId: runId || undefined,
+        tokenId: tokenId || gem.contract_address || gem.ticker,
+        equityUsd: this.getTotalEquityUsd() || undefined,
       };
 
       if (creds.sessionToken) {
@@ -1167,11 +1139,15 @@ class BitgetService {
       if (creds.sessionToken) {
         headers['x-bitget-session-token'] = creds.sessionToken;
       }
+      const firebaseIdToken = await getFirebaseIdToken();
+      if (firebaseIdToken) {
+        headers['Authorization'] = `Bearer ${firebaseIdToken}`;
+      }
 
       const response = await fetch('/api/bitget/order', {
         method: 'POST',
         headers,
-        body: JSON.stringify(payload)
+        body: JSON.stringify(payload),
       });
 
       const resData = await response.json();
@@ -1283,18 +1259,24 @@ class BitgetService {
     this.notify();
   }
 
-  public async cancelOrder(orderId: string, symbol: string = 'VIRTUALUSDT'): Promise<void> {
+  public async cancelOrder(orderId: string, symbol: string = 'BTCUSDT'): Promise<void> {
     const validated = interceptAndSanitizeCancelOrderPayload(orderId, symbol);
     const cleanId = validated.success && validated.sanitizedPayload ? validated.sanitizedPayload.orderId : orderId;
     const cleanSymbol = validated.success && validated.sanitizedPayload ? validated.sanitizedPayload.symbol : symbol;
 
     try {
+      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+      const creds = this.getCredentials();
+      if (creds.sessionToken) headers['x-bitget-session-token'] = creds.sessionToken;
+      const firebaseIdToken = await getFirebaseIdToken();
+      if (firebaseIdToken) headers['Authorization'] = `Bearer ${firebaseIdToken}`;
+
       await fetch('/api/bitget/cancel-order', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers,
         body: JSON.stringify({ orderId: cleanId, symbol: cleanSymbol })
       });
-    } catch (e) {
+    } catch {
       // Non-blocking
     }
 
@@ -1314,10 +1296,11 @@ class BitgetService {
   }
 
   public resetDemoBalances(): void {
-    localStorage.setItem(STORAGE_KEYS.BALANCES, JSON.stringify(DEFAULT_DEMO_BALANCES));
+    localStorage.setItem(STORAGE_KEYS.BALANCES, JSON.stringify([]));
+    localStorage.setItem(STORAGE_KEYS.ORDERS, JSON.stringify([]));
     this.addLog({
       level: 'info',
-      message: 'Bitget Demo Portfolio balances reset to default $16,700 USDT/USDC.'
+      message: 'Local paper balances and orders cleared. Connect a Bitget API account to hydrate live balances.'
     });
     this.notify();
   }

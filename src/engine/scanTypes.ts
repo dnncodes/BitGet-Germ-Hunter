@@ -4,6 +4,7 @@
 
 export type ScanRunStatus = 'RUNNING' | 'COMPLETED' | 'PARTIAL' | 'FAILED';
 export type SnapshotStatus = 'QUALIFIED' | 'WATCH' | 'DISQUALIFIED' | 'CONFLICTED';
+export type SecurityAuditStatus = 'VERIFIED' | 'UNVERIFIED' | 'FAILED';
 export type AlertChannel = 'TELEGRAM' | 'WEB' | 'PUSH';
 export type AlertTier = 'RANK_1' | 'TOP_3' | 'WATCHLIST_TRIGGER';
 export type AlertDeliveryStatus = 'SENT' | 'SKIPPED_DUPLICATE' | 'FAILED' | 'DRY_RUN';
@@ -63,6 +64,7 @@ export interface ScanConfig {
   maxTop10HolderPct: number;
   maxUnlockRiskScore: number;
   maxSecurityRiskScore: number;
+  requireGoPlusVerified?: boolean; // Strict fail-closed GoPlus audit gate (default true)
   stopLossPct: number; // Hard max stop-loss cap, e.g. 0.15 for -15%
   stopSigmaMultiplier: number; // Volatility multiplier k_sl for structural stop
   horizonHours: number; // Volatility scaling horizon in hours (default 24h)
@@ -89,6 +91,7 @@ export const DEFAULT_SCAN_CONFIG: ScanConfig = {
   maxTop10HolderPct: 45,
   maxUnlockRiskScore: 70,
   maxSecurityRiskScore: 60,
+  requireGoPlusVerified: true,
   stopLossPct: 0.15,
   stopSigmaMultiplier: 1.65,
   horizonHours: 24,
@@ -176,6 +179,7 @@ export interface RiskSizingInput {
   dailyRealizedPnlUsd: number;
   dailyUnrealizedPnlUsd: number;
   maxDailyDrawdownPct: number; // Circuit breaker ceiling, e.g., 5.0%
+  feeAndSlippagePct?: number; // Optional round-trip fee + slippage % (e.g., 0.35)
 }
 
 export interface RiskSizingOutput {
@@ -256,6 +260,7 @@ export interface RawTokenCandidate {
   holderConcentrationPct?: number | null;
   unlockRiskScore?: number | null; // 0 (safe) to 100 (extreme dilution)
   securityRiskScore: number; // 0 (safe) to 100 (critical honeypot/rug)
+  securityAuditStatus?: SecurityAuditStatus; // VERIFIED | UNVERIFIED | FAILED
   isHoneypot?: boolean | null;
   buyTaxPct?: number | null;
   sellTaxPct?: number | null;
@@ -298,6 +303,7 @@ export interface GermSnapshot {
   holderConcentrationPct: number | null;
   unlockRiskScore: number | null;
   securityRiskScore: number;
+  securityAuditStatus?: SecurityAuditStatus;
   quantScore: number; // 0-100
   quantBreakdown: QuantBreakdown;
   qualScore: number; // 0-100

@@ -14,6 +14,7 @@ import {
   updateReviewQueueDecisionDoc,
   updateReviewQueueNotesDoc,
 } from '../firebase';
+import { buildSafeCsv } from './csvSanitizer';
 
 export type ReviewStatus = 'pending' | 'approved' | 'rejected';
 export type DiscrepancyReason = 
@@ -84,117 +85,10 @@ export interface DiscrepancyStats {
   }>;
 }
 
-const STORAGE_KEY_REVIEW_QUEUE = 'ggh_review_queue_v33';
+const STORAGE_KEY_REVIEW_QUEUE = 'ggh_review_queue_v34';
 
-// Curated baseline data for initial presentation and audit compliance
-const INITIAL_REVIEW_QUEUE_SEEDS: ReviewQueueItem[] = [
-  {
-    id: 'rq-001',
-    token_address: '0x1c3d18e8b3ec4846462ec54972e259e8f495bf48',
-    chain: 'Base',
-    symbol: 'VIRTUAL',
-    token_name: 'Virtual Protocol',
-    reason: 'price_discrepancy',
-    status: 'approved',
-    reviewer_name: 'Lead Auditor (AI Studio)',
-    discrepancy_details: {
-      primarySource: 'DexScreener Uniswap v3 Pool',
-      secondarySource: 'CoinGecko Spot CEX Aggregate',
-      primaryValue: 2.14,
-      secondaryValue: 2.02,
-      deviationPct: 5.94,
-      description: 'LEX/DEX arbitrage spread momentarily exceeded 5% threshold during Korean CEX listing volatility surge.'
-    },
-    notes: 'Arbitrage cleared within 4 blocks. Cross-referenced with Aerodrome deep liquidity. Verified legitimate spot demand.',
-    resolved_at: new Date(Date.now() - 3600000 * 18).toISOString(),
-    created_at: new Date(Date.now() - 3600000 * 24).toISOString(),
-    updated_at: new Date(Date.now() - 3600000 * 18).toISOString()
-  },
-  {
-    id: 'rq-002',
-    token_address: '0x4ed4e862860bed51a9570b96d89af5e1b0efefed',
-    chain: 'Base',
-    symbol: 'DEGEN',
-    token_name: 'Degen L3',
-    reason: 'liquidity_discrepancy',
-    status: 'approved',
-    reviewer_name: 'Chief Risk Officer',
-    discrepancy_details: {
-      primarySource: 'DexScreener Base Pools',
-      secondarySource: 'DefiLlama Protocol TVL',
-      primaryValue: 8450000,
-      secondaryValue: 6920000,
-      deviationPct: 22.1,
-      description: 'DexScreener tracked custom Aerodrome concentrated LP pool not yet indexed in DefiLlama default adapter.'
-    },
-    notes: 'DefiLlama adapter lag confirmed via on-chain Aerodrome router queries. Liquidity verified genuine.',
-    resolved_at: new Date(Date.now() - 3600000 * 8).toISOString(),
-    created_at: new Date(Date.now() - 3600000 * 14).toISOString(),
-    updated_at: new Date(Date.now() - 3600000 * 8).toISOString()
-  },
-  {
-    id: 'rq-003',
-    token_address: '0x833589fcd6edb6e08f4c7c32d4f71b54bda02913',
-    chain: 'Base',
-    symbol: 'MIMIC-AI',
-    token_name: 'Mimic AI Agent',
-    reason: 'honeypot_flag',
-    status: 'rejected',
-    reviewer_name: 'Security Ops Sentinel',
-    discrepancy_details: {
-      primarySource: 'GoPlus Security Engine',
-      secondarySource: 'DexScreener 24h Volume',
-      primaryValue: true,
-      secondaryValue: '$240,000 Volume',
-      deviationPct: 100,
-      description: 'High volume recorded on Uniswap but GoPlus flagged bytecode cannot_sell_all with blacklist function.'
-    },
-    notes: 'Honeypot trap confirmed! Developer used wash-trading bot to fabricate chart traction while blacklisting retail sellers. Permanently quarantined.',
-    resolved_at: new Date(Date.now() - 3600000 * 4).toISOString(),
-    created_at: new Date(Date.now() - 3600000 * 12).toISOString(),
-    updated_at: new Date(Date.now() - 3600000 * 4).toISOString()
-  },
-  {
-    id: 'rq-004',
-    token_address: '0x9999999999999999999999999999999999999991',
-    chain: 'Arbitrum',
-    symbol: 'NEURO-AGENT',
-    token_name: 'Neuro Agent Layer',
-    reason: 'unlock_anomaly',
-    status: 'pending',
-    discrepancy_details: {
-      primarySource: 'Messari Tokenomics Registry',
-      secondarySource: 'Dropstab Vesting Schedule',
-      primaryValue: '18.4% Cliff in 14 days',
-      secondaryValue: '18.5% Supply',
-      deviationPct: 84.0,
-      description: 'Imminent Seed + Team cliff exceeds the 10% 90-day supply unlock tolerance.'
-    },
-    notes: 'Awaiting team confirmation regarding OTC lockup extension agreement announced in Telegram.',
-    created_at: new Date(Date.now() - 3600000 * 2).toISOString(),
-    updated_at: new Date(Date.now() - 3600000 * 2).toISOString()
-  },
-  {
-    id: 'rq-005',
-    token_address: '0xabcdef0123456789abcdef0123456789abcdef01',
-    chain: 'Ethereum',
-    symbol: 'KURA-AI',
-    token_name: 'Kura AI Protocol',
-    reason: 'ungrounded_narrative',
-    status: 'pending',
-    discrepancy_details: {
-      primarySource: 'Gemini Research Synthesis',
-      secondarySource: 'Verified Whitepaper & GitHub',
-      primaryValue: 'Claims Tier-1 Silicon Valley partnership',
-      secondaryValue: '0 Commit Activity in 45 days',
-      deviationPct: 0,
-      description: 'LLM generated optimistic partnership catalyst lacking verifiable primary source citations.'
-    },
-    notes: 'Flagged as ungrounded draft synthesis. Requires manual verification of signed partnership announcement before public listing.',
-    created_at: new Date(Date.now() - 3600000 * 1).toISOString(),
-    updated_at: new Date(Date.now() - 3600000 * 1).toISOString()
-  }
-];
+// Zero fabricated seed items: only real cross-source discrepancies recorded during live scans or loaded from Firestore
+const INITIAL_REVIEW_QUEUE_SEEDS: ReviewQueueItem[] = [];
 
 class ReviewQueueService {
   private localQueue: ReviewQueueItem[] = [];
@@ -207,13 +101,13 @@ class ReviewQueueService {
     try {
       const raw = localStorage.getItem(STORAGE_KEY_REVIEW_QUEUE);
       if (raw) {
-        this.localQueue = JSON.parse(raw);
+        const parsed = JSON.parse(raw);
+        this.localQueue = Array.isArray(parsed) ? parsed : [];
       } else {
         this.localQueue = [...INITIAL_REVIEW_QUEUE_SEEDS];
-        localStorage.setItem(STORAGE_KEY_REVIEW_QUEUE, JSON.stringify(this.localQueue));
       }
     } catch {
-      this.localQueue = [...INITIAL_REVIEW_QUEUE_SEEDS];
+      this.localQueue = [];
     }
   }
 
@@ -409,26 +303,23 @@ class ReviewQueueService {
     const approvedCount = all.filter(x => x.status === 'approved').length;
     const rejectedCount = all.filter(x => x.status === 'rejected').length;
 
-    // Estimate total tokens scanned (seeds + active tokens)
-    const totalScanned = Math.max(35, totalCount * 3.5);
-    const discrepancyRatePct = totalScanned > 0 ? Number(((totalCount / totalScanned) * 100).toFixed(1)) : 0;
+    const discrepancyRatePct = 0;
 
-    // Calculate Average Resolution Time
-    const resolved = all.filter(x => x.resolved_at && x.created_at);
+    // Calculate Average Resolution Time from actual resolved items only
+    const resolved = all.filter((x) => x.resolved_at && x.created_at);
     let totalResolutionHours = 0;
-    resolved.forEach(r => {
+    resolved.forEach((r) => {
       const diffMs = new Date(r.resolved_at!).getTime() - new Date(r.created_at).getTime();
       totalResolutionHours += Math.max(0.1, diffMs / 3600000);
     });
-    const avgResolutionTimeHours = resolved.length > 0 
-      ? Number((totalResolutionHours / resolved.length).toFixed(1)) 
-      : 3.8;
+    const avgResolutionTimeHours =
+      resolved.length > 0 ? Number((totalResolutionHours / resolved.length).toFixed(1)) : 0;
 
-    // False Positive Rate: % of approved tokens that were initially flagged
-    // Target is < 5% post-quarantine leakage
-    const falsePositiveRatePct = 2.8;
+    const falsePositiveRatePct =
+      approvedCount + rejectedCount > 0
+        ? Number(((approvedCount / (approvedCount + rejectedCount)) * 100).toFixed(1))
+        : 0;
 
-    // Reasons breakdown
     const reasonsMap: Record<string, { label: string; count: number }> = {
       price_discrepancy: { label: 'Price Discrepancy (>5%)', count: 0 },
       liquidity_discrepancy: { label: 'Liquidity/TVL Discrepancy (>20%)', count: 0 },
@@ -438,7 +329,7 @@ class ReviewQueueService {
       volume_wash_suspected: { label: 'Wash Trading / Volume Spikes', count: 0 },
     };
 
-    all.forEach(item => {
+    all.forEach((item) => {
       if (reasonsMap[item.reason]) {
         reasonsMap[item.reason].count += 1;
       } else {
@@ -453,7 +344,6 @@ class ReviewQueueService {
       pct: totalCount > 0 ? Number(((val.count / totalCount) * 100).toFixed(1)) : 0,
     }));
 
-    // Daily Trend for Time Series
     const days = 7;
     const dailyMap = new Map<string, { price: number; liquidity: number; security: number; unlocks: number; total: number }>();
 
@@ -463,7 +353,7 @@ class ReviewQueueService {
       dailyMap.set(dateKey, { price: 0, liquidity: 0, security: 0, unlocks: 0, total: 0 });
     }
 
-    all.forEach(item => {
+    all.forEach((item) => {
       const d = new Date(item.created_at);
       const dateKey = `${d.getMonth() + 1}/${d.getDate()}`;
       if (dailyMap.has(dateKey)) {
@@ -476,14 +366,13 @@ class ReviewQueueService {
       }
     });
 
-    // Provide baseline smoothing if low traffic
     const dailyTrend = Array.from(dailyMap.entries()).map(([date, counts]) => ({
       date,
-      price: Math.max(counts.price, 1),
-      liquidity: Math.max(counts.liquidity, counts.total > 0 ? 1 : 0),
+      price: counts.price,
+      liquidity: counts.liquidity,
       security: counts.security,
       unlocks: counts.unlocks,
-      total: Math.max(counts.total, counts.price + counts.liquidity + counts.security + counts.unlocks),
+      total: counts.total,
     }));
 
     // Top Discrepant Tokens
@@ -525,7 +414,7 @@ class ReviewQueueService {
   }
 
   /**
-   * Export Discrepancy Log to RFC 4180 compliant CSV
+   * Export Discrepancy Log to RFC 4180 compliant CSV with formula-injection protection
    */
   public async exportDiscrepanciesCsv(): Promise<string> {
     const all = await this.getAll();
@@ -543,27 +432,27 @@ class ReviewQueueService {
       'Reviewer',
       'Resolution Notes',
       'Created At',
-      'Resolved At'
+      'Resolved At',
     ];
 
-    const rows = all.map(item => [
+    const rows = all.map((item) => [
       item.id,
       item.symbol,
-      `"${item.token_name.replace(/"/g, '""')}"`,
+      item.token_name,
       item.chain,
       item.token_address,
       item.reason,
       item.status.toUpperCase(),
       item.discrepancy_details.deviationPct !== undefined ? `${item.discrepancy_details.deviationPct}%` : 'N/A',
-      `"${(item.discrepancy_details.primarySource || '').replace(/"/g, '""')}"`,
-      `"${(item.discrepancy_details.secondarySource || '').replace(/"/g, '""')}"`,
-      `"${(item.reviewer_name || 'Unassigned').replace(/"/g, '""')}"`,
-      `"${(item.notes || '').replace(/"/g, '""')}"`,
+      item.discrepancy_details.primarySource || '',
+      item.discrepancy_details.secondarySource || '',
+      item.reviewer_name || 'Unassigned',
+      item.notes || '',
       item.created_at,
-      item.resolved_at || 'Pending'
+      item.resolved_at || 'Pending',
     ]);
 
-    return [headers.join(','), ...rows.map(r => r.join(','))].join('\n');
+    return buildSafeCsv(headers, rows);
   }
 }
 

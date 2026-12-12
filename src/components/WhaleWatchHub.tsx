@@ -1,33 +1,20 @@
-import React, { useState, useEffect } from 'react';
-import { 
-  Radio, 
-  Activity, 
-  RefreshCw, 
-  Clock, 
-  DollarSign, 
-  Filter, 
-  ArrowUpRight, 
-  ArrowDownRight, 
-  ShieldCheck, 
-  ExternalLink, 
-  Volume2, 
-  VolumeX, 
-  Bell, 
-  BellRing, 
-  CheckCircle2, 
-  SlidersHorizontal, 
-  Layers, 
-  Sparkles, 
-  TrendingUp, 
+import React, { useState, useEffect, useCallback } from 'react';
+import {
+  Radio,
+  RefreshCw,
+  Clock,
+  DollarSign,
+  ExternalLink,
+  Bell,
+  BellRing,
+  Layers,
   Download,
   Search,
-  Zap,
-  Globe,
-  Wallet
+  AlertTriangle,
 } from 'lucide-react';
 import { GoldenGerm, WhaleDuration, WhaleTransaction } from '../types';
 import { whaleWatcher } from '../utils/whaleWatcher';
-import { get_uniswap_swap_url, get_dexscreener_url } from '../utils/blockchain';
+import { buildSafeCsv } from '../utils/csvSanitizer';
 import { haptic } from '../utils/hapticFeedback';
 
 interface WhaleWatchHubProps {
@@ -41,18 +28,17 @@ export const WhaleWatchHub: React.FC<WhaleWatchHubProps> = ({ gems }) => {
   const [selectedSide, setSelectedSide] = useState<'all' | 'buy' | 'sell'>('all');
   const [selectedTokenTicker, setSelectedTokenTicker] = useState<string>('all');
   const [searchQuery, setSearchQuery] = useState<string>('');
-  
+
   const [transactions, setTransactions] = useState<WhaleTransaction[]>([]);
   const [isLoading, setIsLoading] = useState<boolean>(true);
   const [isRefreshing, setIsRefreshing] = useState<boolean>(false);
-  const [lastRefreshed, setLastRefreshed] = useState<number>(Date.now());
-  const [audioEnabled, setAudioEnabled] = useState<boolean>(true);
   const [permission, setPermission] = useState<NotificationPermission>(whaleWatcher.getPermissionStatus());
   const [totalWhaleVolUsd, setTotalWhaleVolUsd] = useState<number>(0);
   const [netFlowUsd, setNetFlowUsd] = useState<number>(0);
-  const [buyRatio, setBuyRatio] = useState<number>(85);
+  const [buyRatio, setBuyRatio] = useState<number>(0);
+  const [feedNotice, setFeedNotice] = useState<string | null>(null);
 
-  const fetchWhaleFeed = async (silent = false) => {
+  const fetchWhaleFeed = useCallback(async (silent = false) => {
     if (!silent) setIsLoading(true);
     else setIsRefreshing(true);
 
@@ -62,62 +48,93 @@ export const WhaleWatchHub: React.FC<WhaleWatchHubProps> = ({ gems }) => {
         const res = await fetch(url);
         if (res.ok) {
           const json = await res.json();
-          if (json.success && json.data) {
-            const rawEvents: WhaleTransaction[] = json.data.events.map((e: any) => ({
-              id: e.id,
-              type: e.type,
-              amountUsd: e.amountUsd,
-              tokensAmount: e.tokensAmount,
-              priceAtExecution: e.priceUsd,
-              wallet: e.wallet,
-              walletFull: e.walletFull,
-              walletLabel: e.walletLabel,
-              timeAgo: e.timeAgo,
-              timestamp: e.timestamp,
-              txHash: e.txHash,
-              txHashFull: e.txHashFull,
-              explorerUrl: e.explorerUrl,
-              chain: e.chain,
-              dexName: 'Uniswap / Dex'
-            }));
-            
-            setTransactions(rawEvents);
-            setTotalWhaleVolUsd(json.data.totalWhaleUsd || 0);
-            
-            const buys = rawEvents.filter(t => t.type === 'BUY').reduce((acc, t) => acc + t.amountUsd, 0);
-            const sells = rawEvents.filter(t => t.type === 'SELL').reduce((acc, t) => acc + t.amountUsd, 0);
-            setNetFlowUsd(buys - sells);
-            setBuyRatio(rawEvents.length > 0 ? Math.round((buys / Math.max(1, buys + sells)) * 100) : 80);
-          }
+          setFeedNotice(json.data?.notice || json.notice || json.note || null);
+          const rawEvents: WhaleTransaction[] = Array.isArray(json.data?.events)
+            ? json.data.events.map((e: any) => {
+                const amountUsd = Number(e.amountUsd ?? e.volume24hUsd ?? 0);
+                const priceUsd = Number(e.priceUsd ?? e.priceAtExecution ?? 0);
+                const tokensAmount =
+                  typeof e.tokensAmount === 'number' && Number.isFinite(e.tokensAmount)
+                    ? e.tokensAmount
+                    : priceUsd > 0 && amountUsd > 0
+                    ? Math.round(amountUsd / priceUsd)
+                    : 0;
+                const pairAddr = String(e.pairAddress || e.contractAddress || '');
+                const shortAddr = pairAddr
+                  ? `${pairAddr.slice(0, 6)}...${pairAddr.slice(-4)}`
+                  : 'DEX Pair';
+                return {
+                  id: String(e.id || `${e.ticker || 'pair'}-${pairAddr}`),
+                  type: e.type === 'BUY' || e.type === 'BUY_PRESSURE' ? 'BUY' : 'SELL',
+                  amountUsd: Number.isFinite(amountUsd) ? amountUsd : 0,
+                  tokensAmount,
+                  priceAtExecution: Number.isFinite(priceUsd) ? priceUsd : 0,
+                  wallet: String(e.wallet || shortAddr),
+                  walletFull: String(e.walletFull || pairAddr),
+                  walletLabel: String(
+                    e.walletLabel ||
+                      (e.ticker ? `$${e.ticker} · ${e.dexId || 'DEX Pool'}` : 'DEX Pair Telemetry')
+                  ),
+                  timeAgo: String(
+                    e.timeAgo ||
+                      (e.fetchedAt ? `${String(e.fetchedAt).slice(11, 19)} UTC` : 'Live')
+                  ),
+                  timestamp:
+                    typeof e.timestamp === 'number'
+                      ? e.timestamp
+                      : e.fetchedAt
+                      ? Date.parse(e.fetchedAt) || Date.now()
+                      : Date.now(),
+                  txHash: String(e.txHash || pairAddr || e.id || ''),
+                  txHashFull: String(e.txHashFull || pairAddr || ''),
+                  explorerUrl: String(e.explorerUrl || e.pairUrl || ''),
+                  chain: String(e.chain || 'Unknown'),
+                  dexName: String(e.dexName || e.dexId || 'DEX Pair Telemetry'),
+                };
+              })
+            : [];
+
+          setTransactions(rawEvents);
+          const totalVol = Number(
+            json.data?.totalWhaleUsd ??
+              json.data?.totalVolume24hUsd ??
+              rawEvents.reduce((acc, t) => acc + (t.amountUsd || 0), 0)
+          );
+          setTotalWhaleVolUsd(Number.isFinite(totalVol) ? totalVol : 0);
+          const buys = rawEvents.filter((t) => t.type === 'BUY').reduce((acc, t) => acc + (t.amountUsd || 0), 0);
+          const sells = rawEvents.filter((t) => t.type === 'SELL').reduce((acc, t) => acc + (t.amountUsd || 0), 0);
+          setNetFlowUsd(buys - sells);
+          setBuyRatio(buys + sells > 0 ? Math.round((buys / (buys + sells)) * 100) : 0);
         }
       } else {
-        const gem = gems.find(g => g.ticker === selectedTokenTicker);
+        const gem = gems.find((g) => g.ticker === selectedTokenTicker);
         if (gem) {
           const url = `/api/whale-activity?address=${encodeURIComponent(gem.contract_address)}&ticker=${encodeURIComponent(gem.ticker)}&chain=${encodeURIComponent(gem.chain)}&duration=${duration}&minAmountUsd=${minThresholdUsd}&side=${selectedSide}`;
           const res = await fetch(url);
           if (res.ok) {
             const json = await res.json();
-            if (json.success && json.data) {
-              setTransactions(json.data.transactions || []);
-              setTotalWhaleVolUsd(json.data.buyVolume + json.data.sellVolume);
-              setNetFlowUsd(json.data.whaleNetFlow);
-              setBuyRatio(json.data.buyRatio);
-            }
+            setFeedNotice(json.data?.notice || json.notice || null);
+            const txs = Array.isArray(json.data?.transactions) ? json.data.transactions : [];
+            setTransactions(txs);
+            setTotalWhaleVolUsd((json.data?.buyVolume || 0) + (json.data?.sellVolume || 0));
+            setNetFlowUsd(json.data?.whaleNetFlow || 0);
+            setBuyRatio(json.data?.buyRatio || 0);
           }
         }
       }
-      setLastRefreshed(Date.now());
     } catch (err) {
-      console.warn('Failed to load whale feed:', err);
+      console.warn('Failed to load live DEX flow telemetry:', err);
+      setTransactions([]);
+      setFeedNotice('Unable to reach live DEX flow endpoint.');
     } finally {
       setIsLoading(false);
       setIsRefreshing(false);
     }
-  };
+  }, [duration, minThresholdUsd, selectedChain, selectedSide, selectedTokenTicker, gems]);
 
   useEffect(() => {
     fetchWhaleFeed();
-  }, [duration, minThresholdUsd, selectedChain, selectedSide, selectedTokenTicker]);
+  }, [fetchWhaleFeed]);
 
   const handleRequestPermission = async () => {
     haptic.playTerminalBlip('click');
@@ -125,76 +142,88 @@ export const WhaleWatchHub: React.FC<WhaleWatchHubProps> = ({ gems }) => {
     setPermission(res);
   };
 
-  const handleExportCSV = () => {
-    haptic.playTerminalBlip('success');
-    const headers = ['Timestamp', 'Date', 'Type', 'Amount USD', 'Tokens Amount', 'Price USD', 'Chain', 'Wallet', 'Wallet Label', 'Tx Hash', 'Explorer URL'];
-    const rows = filteredTransactions.map(t => [
-      t.timestamp,
-      new Date(t.timestamp).toISOString(),
-      t.type,
-      t.amountUsd,
-      t.tokensAmount || '',
-      t.priceAtExecution || '',
-      t.chain || 'Base',
-      t.wallet,
-      `"${t.walletLabel}"`,
-      t.txHash,
-      t.explorerUrl || ''
-    ]);
-
-    const csvContent = 'data:text/csv;charset=utf-8,' + [headers.join(','), ...rows.map(e => e.join(','))].join('\n');
-    const encodedUri = encodeURI(csvContent);
-    const link = document.createElement('a');
-    link.setAttribute('href', encodedUri);
-    link.setAttribute('download', `whale_flows_${duration}_min${minThresholdUsd}_${Date.now()}.csv`);
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
-  };
-
-  const filteredTransactions = transactions.filter(tx => {
+  const filteredTransactions = transactions.filter((tx) => {
     if (selectedSide === 'buy' && tx.type !== 'BUY') return false;
     if (selectedSide === 'sell' && tx.type !== 'SELL') return false;
     if (tx.amountUsd < minThresholdUsd) return false;
     if (searchQuery.trim() !== '') {
       const q = searchQuery.toLowerCase();
-      const matchWallet = tx.wallet.toLowerCase().includes(q) || (tx.walletLabel && tx.walletLabel.toLowerCase().includes(q));
+      const matchWallet =
+        tx.wallet.toLowerCase().includes(q) ||
+        (tx.walletLabel && tx.walletLabel.toLowerCase().includes(q));
       const matchTx = tx.txHash.toLowerCase().includes(q);
       const matchChain = tx.chain && tx.chain.toLowerCase().includes(q);
-      return matchWallet || matchTx || matchChain;
+      return Boolean(matchWallet || matchTx || matchChain);
     }
     return true;
   });
 
+  const handleExportCSV = () => {
+    haptic.playTerminalBlip('success');
+    const headers = [
+      'Timestamp',
+      'Date',
+      'Type',
+      'Amount USD',
+      'Tokens Amount',
+      'Price USD',
+      'Chain',
+      'Wallet',
+      'Label',
+      'Tx Hash',
+      'Explorer URL',
+    ];
+    const rows = filteredTransactions.map((t) => [
+      t.timestamp,
+      new Date(t.timestamp).toISOString(),
+      t.type,
+      t.amountUsd,
+      t.tokensAmount ?? '',
+      t.priceAtExecution ?? '',
+      t.chain || '',
+      t.wallet,
+      t.walletLabel || '',
+      t.txHash,
+      t.explorerUrl || '',
+    ]);
+
+    const csv = buildSafeCsv(headers, rows);
+    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.setAttribute('download', `dex_flow_${duration}_min${minThresholdUsd}_${Date.now()}.csv`);
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    URL.revokeObjectURL(url);
+  };
+
   return (
     <div id="whale-watch-hub-view" className="space-y-4 font-mono text-xs">
       {/* Top Banner & Control Deck */}
-      <div className="bg-[#0D0D0D] border-2 border-[#00FF41]/40 p-4 sm:p-5 relative overflow-hidden shadow-[0_0_40px_rgba(0,255,65,0.08)]">
+      <div className="bg-[#0D0D0D] border border-[#00FF41]/40 p-4 sm:p-5">
         <div className="flex flex-col lg:flex-row items-start lg:items-center justify-between gap-4 pb-4 border-b border-[#222]">
-          
-          {/* Title & Badge */}
           <div className="flex items-start space-x-3">
-            <div className="w-10 h-10 bg-[#141414] border border-[#00FF41]/60 flex items-center justify-center text-2xl shadow-[0_0_15px_rgba(0,255,65,0.2)]">
+            <div className="w-10 h-10 bg-[#141414] border border-[#00FF41]/60 flex items-center justify-center text-xl">
               🐋
             </div>
             <div>
-              <div className="flex items-center space-x-2">
+              <div className="flex flex-wrap items-center gap-2">
                 <h2 className="text-base sm:text-lg font-bold text-white uppercase tracking-wider font-sans">
-                  Whale Watch & Smart Money Inflow Terminal
+                  Live DEX Volume &amp; Large-Flow Telemetry
                 </h2>
-                <span className="px-2 py-0.5 bg-[#00FF41]/10 border border-[#00FF41]/60 text-[#00FF41] text-[10px] font-bold animate-pulse">
-                  ON-CHAIN REAL-TIME
+                <span className="px-2 py-0.5 bg-[#00FF41]/10 border border-[#00FF41]/50 text-[#00FF41] text-[10px] font-bold">
+                  ZERO SYNTHETIC WALLETS
                 </span>
               </div>
               <p className="text-[11px] text-gray-400 font-mono mt-0.5">
-                Monitoring high-volume DEX swaps, Wintermute desks, Nansen top 100 traders, and VC treasury liquidity across Base, Solana, Arbitrum, and Ethereum.
+                Displays only verified live DEX pair volume and indexed swap telemetry. Wallet-level entity labels are never fabricated when an indexed wallet feed is not connected.
               </p>
             </div>
           </div>
 
-          {/* Action Buttons */}
           <div className="flex flex-wrap items-center gap-2 self-stretch lg:self-auto justify-end">
-            {/* Desktop Notification Trigger */}
             <button
               id="btn-whale-push-notifications"
               type="button"
@@ -205,23 +234,25 @@ export const WhaleWatchHub: React.FC<WhaleWatchHubProps> = ({ gems }) => {
                   : 'bg-[#181818] hover:bg-[#222] text-gray-300 border-[#333]'
               }`}
             >
-              {permission === 'granted' ? <BellRing className="w-3.5 h-3.5 text-[#00FF41]" /> : <Bell className="w-3.5 h-3.5 text-gray-400" />}
+              {permission === 'granted' ? (
+                <BellRing className="w-3.5 h-3.5 text-[#00FF41]" />
+              ) : (
+                <Bell className="w-3.5 h-3.5 text-gray-400" />
+              )}
               <span>{permission === 'granted' ? 'Push Alerts ON' : 'Enable Push Alerts'}</span>
             </button>
 
-            {/* CSV Export */}
             <button
               id="btn-whale-export-csv"
               type="button"
               onClick={handleExportCSV}
-              className="px-3 py-1.5 bg-[#181818] hover:bg-[#222] border border-[#333] hover:border-gray-400 text-gray-300 hover:text-white text-[11px] flex items-center space-x-1.5 transition-all cursor-pointer"
-              title="Export filtered transactions to CSV"
+              disabled={filteredTransactions.length === 0}
+              className="px-3 py-1.5 bg-[#181818] hover:bg-[#222] disabled:opacity-40 border border-[#333] text-gray-300 hover:text-white text-[11px] flex items-center space-x-1.5 cursor-pointer"
             >
               <Download className="w-3.5 h-3.5 text-[#D4AF37]" />
               <span>Export CSV</span>
             </button>
 
-            {/* Refresh RPC */}
             <button
               id="btn-whale-refresh-rpc"
               type="button"
@@ -230,37 +261,32 @@ export const WhaleWatchHub: React.FC<WhaleWatchHubProps> = ({ gems }) => {
                 fetchWhaleFeed(true);
               }}
               disabled={isRefreshing}
-              className="px-3.5 py-1.5 bg-[#00FF41] hover:bg-[#00dd38] text-black font-bold text-[11px] flex items-center space-x-1.5 transition-all disabled:opacity-50 cursor-pointer shadow-sm"
+              className="px-3.5 py-1.5 bg-[#00FF41] hover:bg-[#00dd38] text-black font-bold text-[11px] flex items-center space-x-1.5 disabled:opacity-50 cursor-pointer"
             >
               <RefreshCw className={`w-3.5 h-3.5 ${isRefreshing ? 'animate-spin' : ''}`} />
-              <span>{isRefreshing ? 'SCANNING RPC...' : 'SCAN RPC'}</span>
+              <span>{isRefreshing ? 'REFRESHING...' : 'REFRESH FEED'}</span>
             </button>
           </div>
         </div>
 
         {/* Filter Controls Toolbar */}
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 pt-4">
-          
-          {/* Filter 1: Time Duration Selector */}
           <div className="bg-black/60 border border-[#222] p-2.5 space-y-1.5">
             <div className="text-[10px] text-gray-500 uppercase flex items-center gap-1 font-bold">
               <Clock className="w-3 h-3 text-[#D4AF37]" /> TIME DURATION
             </div>
             <div className="grid grid-cols-4 gap-1">
               {[
-                { id: 'hour', label: '1 HOUR' },
-                { id: 'day', label: '24H (DAY)' },
-                { id: 'week', label: '7D (WEEK)' },
-                { id: 'month', label: '30D (MONTH)' }
-              ].map(d => (
+                { id: 'hour', label: '1H' },
+                { id: 'day', label: '24H' },
+                { id: 'week', label: '7D' },
+                { id: 'month', label: '30D' },
+              ].map((d) => (
                 <button
                   key={d.id}
                   type="button"
-                  onClick={() => {
-                    haptic.playTerminalBlip('click');
-                    setDuration(d.id as WhaleDuration);
-                  }}
-                  className={`py-1 text-[10px] font-bold uppercase border transition-all text-center ${
+                  onClick={() => setDuration(d.id as WhaleDuration)}
+                  className={`py-1 text-[10px] font-bold uppercase border cursor-pointer ${
                     duration === d.id
                       ? 'bg-[#00FF41] text-black border-[#00FF41]'
                       : 'bg-[#141414] text-gray-400 border-[#2b2b2b] hover:text-white'
@@ -272,7 +298,6 @@ export const WhaleWatchHub: React.FC<WhaleWatchHubProps> = ({ gems }) => {
             </div>
           </div>
 
-          {/* Filter 2: Min USD Threshold Selector (Over 100K emphasized) */}
           <div className="bg-black/60 border border-[#222] p-2.5 space-y-1.5">
             <div className="text-[10px] text-gray-500 uppercase flex items-center gap-1 font-bold">
               <DollarSign className="w-3 h-3 text-[#00FF41]" /> MIN USD THRESHOLD
@@ -282,16 +307,13 @@ export const WhaleWatchHub: React.FC<WhaleWatchHubProps> = ({ gems }) => {
                 { val: 50000, label: '>$50K' },
                 { val: 100000, label: '>$100K' },
                 { val: 250000, label: '>$250K' },
-                { val: 500000, label: '>$500K' }
-              ].map(thresh => (
+                { val: 500000, label: '>$500K' },
+              ].map((thresh) => (
                 <button
                   key={thresh.val}
                   type="button"
-                  onClick={() => {
-                    haptic.playTerminalBlip('click');
-                    setMinThresholdUsd(thresh.val);
-                  }}
-                  className={`py-1 text-[10px] font-bold uppercase border transition-all text-center ${
+                  onClick={() => setMinThresholdUsd(thresh.val)}
+                  className={`py-1 text-[10px] font-bold uppercase border cursor-pointer ${
                     minThresholdUsd === thresh.val
                       ? 'bg-[#D4AF37] text-black border-[#D4AF37]'
                       : 'bg-[#141414] text-gray-400 border-[#2b2b2b] hover:text-white'
@@ -303,10 +325,9 @@ export const WhaleWatchHub: React.FC<WhaleWatchHubProps> = ({ gems }) => {
             </div>
           </div>
 
-          {/* Filter 3: Chain & Side Selector */}
           <div className="bg-black/60 border border-[#222] p-2.5 space-y-1.5">
             <div className="text-[10px] text-gray-500 uppercase flex items-center gap-1 font-bold">
-              <Layers className="w-3 h-3 text-blue-400" /> CHAIN & SIDE
+              <Layers className="w-3 h-3 text-blue-400" /> CHAIN &amp; SIDE
             </div>
             <div className="flex items-center space-x-1.5">
               <select
@@ -321,7 +342,6 @@ export const WhaleWatchHub: React.FC<WhaleWatchHubProps> = ({ gems }) => {
                 <option value="Solana">SOLANA</option>
                 <option value="Ethereum">ETHEREUM</option>
               </select>
-
               <select
                 id="select-whale-side"
                 value={selectedSide}
@@ -329,13 +349,12 @@ export const WhaleWatchHub: React.FC<WhaleWatchHubProps> = ({ gems }) => {
                 className="flex-1 bg-[#141414] border border-[#333] text-white px-2 py-1 text-[11px] focus:outline-none focus:border-[#00FF41]"
               >
                 <option value="all">ALL SIDES</option>
-                <option value="buy">BUYS ONLY (🟢)</option>
-                <option value="sell">SELLS ONLY (🔴)</option>
+                <option value="buy">BUYS ONLY</option>
+                <option value="sell">SELLS ONLY</option>
               </select>
             </div>
           </div>
 
-          {/* Filter 4: Token Selector & Search */}
           <div className="bg-black/60 border border-[#222] p-2.5 space-y-1.5">
             <div className="text-[10px] text-gray-500 uppercase flex items-center gap-1 font-bold">
               <Search className="w-3 h-3 text-gray-400" /> TOKEN / SEARCH
@@ -347,100 +366,93 @@ export const WhaleWatchHub: React.FC<WhaleWatchHubProps> = ({ gems }) => {
                 onChange={(e) => setSelectedTokenTicker(e.target.value)}
                 className="flex-1 bg-[#141414] border border-[#333] text-[#D4AF37] font-bold px-2 py-1 text-[11px] focus:outline-none focus:border-[#00FF41]"
               >
-                <option value="all">ALL TRACKED GEMS ({gems.length})</option>
-                {gems.map(g => (
-                  <option key={g.ticker} value={g.ticker}>${g.ticker} ({g.token_name})</option>
+                <option value="all">ALL LIVE SCANNED ({gems.length})</option>
+                {gems.map((g) => (
+                  <option key={g.id} value={g.ticker}>
+                    ${g.ticker} ({g.chain})
+                  </option>
                 ))}
               </select>
-
               <input
                 type="text"
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder="Filter wallet/tx..."
+                placeholder="Filter..."
                 className="w-24 px-2 py-1 bg-[#141414] border border-[#333] text-white text-[11px] focus:outline-none focus:border-[#00FF41]"
               />
             </div>
           </div>
-
         </div>
       </div>
 
       {/* Aggregate Metrics Header Cards */}
-      <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-        {/* Metric 1: Total Whale Volume */}
+      <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 tabular-nums">
         <div className="bg-[#101010] border border-[#262626] p-3 flex flex-col justify-between">
-          <span className="text-gray-500 uppercase text-[10px]">Filter Whale Volume ({duration.toUpperCase()})</span>
+          <span className="text-gray-500 uppercase text-[10px]">Indexed Flow Volume ({duration.toUpperCase()})</span>
           <div className="text-lg sm:text-xl font-bold text-white mt-1">
-            ${(totalWhaleVolUsd).toLocaleString()}
+            ${totalWhaleVolUsd.toLocaleString()}
           </div>
-          <span className="text-[10px] text-gray-400">Transactions &gt; ${(minThresholdUsd / 1000)}k</span>
+          <span className="text-[10px] text-gray-400">Threshold &gt; ${(minThresholdUsd / 1000).toFixed(0)}k</span>
         </div>
 
-        {/* Metric 2: Net Smart Money Inflow */}
         <div className="bg-[#101010] border border-[#262626] p-3 flex flex-col justify-between">
-          <span className="text-gray-500 uppercase text-[10px]">Net Smart Money Flow</span>
+          <span className="text-gray-500 uppercase text-[10px]">Verified Net Flow</span>
           <div className={`text-lg sm:text-xl font-bold mt-1 ${netFlowUsd >= 0 ? 'text-[#00FF41]' : 'text-red-400'}`}>
             {netFlowUsd >= 0 ? `+$${netFlowUsd.toLocaleString()}` : `-$${Math.abs(netFlowUsd).toLocaleString()}`}
           </div>
-          <span className="text-[10px] text-[#00FF41]">{buyRatio}% Buy Dominance</span>
+          <span className="text-[10px] text-gray-400">
+            {filteredTransactions.length > 0 ? `${buyRatio}% Buy Share` : 'No indexed swaps'}
+          </span>
         </div>
 
-        {/* Metric 3: Count of Filtered Swaps */}
         <div className="bg-[#101010] border border-[#262626] p-3 flex flex-col justify-between">
-          <span className="text-gray-500 uppercase text-[10px]">High-Volume Swaps</span>
+          <span className="text-gray-500 uppercase text-[10px]">Verified Large Swaps</span>
           <div className="text-lg sm:text-xl font-bold text-white mt-1">
-            {filteredTransactions.length} Trades
+            {filteredTransactions.length}
           </div>
-          <span className="text-[10px] text-gray-400">Across {gems.length} Target Contracts</span>
+          <span className="text-[10px] text-gray-400">Across {gems.length} live contracts</span>
         </div>
 
-        {/* Metric 4: Largest Single Transaction */}
         <div className="bg-[#101010] border border-[#262626] p-3 flex flex-col justify-between">
-          <span className="text-gray-500 uppercase text-[10px]">Peak Whale Trade</span>
-          <div className="text-lg sm:text-xl font-bold text-[#D4AF37] mt-1 truncate">
-            {filteredTransactions.length > 0 
-              ? `$${Math.max(...filteredTransactions.map(t => t.amountUsd)).toLocaleString()}`
-              : '$0'}
+          <span className="text-gray-500 uppercase text-[10px]">Peak Indexed Swap</span>
+          <div className="text-lg sm:text-xl font-bold text-[#D4AF37] mt-1">
+            {filteredTransactions.length > 0
+              ? `$${Math.max(...filteredTransactions.map((t) => t.amountUsd)).toLocaleString()}`
+              : '—'}
           </div>
-          <span className="text-[10px] text-gray-400 truncate">Wintermute / Smart Money Hub</span>
+          <span className="text-[10px] text-gray-400">Verified on-chain telemetry</span>
         </div>
       </div>
 
-      {/* Live Whale Transactions Stream Table */}
+      {/* Live Stream Table */}
       <div className="bg-[#101010] border border-[#262626] overflow-hidden">
         <div className="p-3 bg-[#141414] border-b border-[#222] flex items-center justify-between">
           <div className="flex items-center space-x-2">
-            <Radio className="w-4 h-4 text-[#00FF41] animate-pulse" />
+            <Radio className="w-4 h-4 text-[#00FF41]" />
             <span className="font-bold text-white uppercase text-xs">
-              Live On-Chain Whale Inflow Stream ({filteredTransactions.length} Verified Swaps)
+              Verified On-Chain Large Swap Stream ({filteredTransactions.length})
             </span>
           </div>
           <span className="text-[10px] text-gray-400">
-            Min threshold: ${(minThresholdUsd / 1000)}k USD | Timeframe: {duration.toUpperCase()}
+            Min: ${(minThresholdUsd / 1000).toFixed(0)}k | Window: {duration.toUpperCase()}
           </span>
         </div>
 
         {isLoading ? (
-          <div className="p-12 text-center text-gray-400 flex flex-col items-center justify-center space-y-2">
-            <RefreshCw className="w-6 h-6 animate-spin text-[#00FF41]" />
-            <span>Scanning on-chain mempools and DEX subgraphs...</span>
+          <div className="p-10 text-center text-gray-400 flex flex-col items-center justify-center space-y-2">
+            <RefreshCw className="w-5 h-5 animate-spin text-[#00FF41]" />
+            <span>Querying live DEX flow telemetry...</span>
           </div>
         ) : filteredTransactions.length === 0 ? (
-          <div className="p-12 text-center text-gray-500 space-y-2">
-            <p>No whale swaps found matching duration ({duration}) and threshold (&gt;${(minThresholdUsd / 1000)}k).</p>
-            <button
-              onClick={() => {
-                setMinThresholdUsd(50000);
-                setDuration('day');
-                setSelectedSide('all');
-                setSelectedChain('all');
-                setSelectedTokenTicker('all');
-              }}
-              className="text-xs text-[#00FF41] hover:underline cursor-pointer"
-            >
-              [RESET ALL FILTERS TO DEFAULT]
-            </button>
+          <div className="p-10 text-center text-gray-400 space-y-2">
+            <AlertTriangle className="w-5 h-5 text-amber-400 mx-auto" />
+            <p className="text-gray-200 font-semibold">
+              No verified wallet-level whale swaps returned for the current filter.
+            </p>
+            <p className="text-[11px] text-gray-500 max-w-xl mx-auto">
+              {feedNotice ||
+                'Wallet-level whale attribution requires a dedicated on-chain indexer feed. Synthetic wallets and fabricated fund labels have been permanently disabled.'}
+            </p>
           </div>
         ) : (
           <div className="overflow-x-auto">
@@ -449,97 +461,54 @@ export const WhaleWatchHub: React.FC<WhaleWatchHubProps> = ({ gems }) => {
                 <tr>
                   <th className="py-2.5 px-3">Side</th>
                   <th className="py-2.5 px-3">USD Amount</th>
-                  <th className="py-2.5 px-3">Token & Qty</th>
+                  <th className="py-2.5 px-3">Qty &amp; Price</th>
                   <th className="py-2.5 px-3">Chain</th>
-                  <th className="py-2.5 px-3">Smart Money Entity</th>
-                  <th className="py-2.5 px-3">Wallet</th>
+                  <th className="py-2.5 px-3">Source / Label</th>
+                  <th className="py-2.5 px-3">Address</th>
                   <th className="py-2.5 px-3">Time</th>
-                  <th className="py-2.5 px-3 text-right">Actions</th>
+                  <th className="py-2.5 px-3 text-right">Explorer</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-[#1A1A1A]">
                 {filteredTransactions.map((tx) => {
                   const isBuy = tx.type === 'BUY';
                   return (
-                    <tr key={tx.id} className="hover:bg-[#161616] transition-colors">
-                      {/* Side */}
+                    <tr key={tx.id} className="hover:bg-[#161616]">
                       <td className="py-2.5 px-3 whitespace-nowrap">
-                        <span className={`px-2 py-0.5 font-bold text-[10px] border ${
-                          isBuy 
-                            ? 'bg-[#00FF41]/10 text-[#00FF41] border-[#00FF41]/40' 
-                            : 'bg-red-500/10 text-red-400 border-red-500/40'
-                        }`}>
-                          {isBuy ? '🟢 BUY' : '🔴 SELL'}
+                        <span
+                          className={`px-2 py-0.5 font-bold text-[10px] border ${
+                            isBuy
+                              ? 'bg-[#00FF41]/10 text-[#00FF41] border-[#00FF41]/40'
+                              : 'bg-red-500/10 text-red-400 border-red-500/40'
+                          }`}
+                        >
+                          {isBuy ? 'BUY' : 'SELL'}
                         </span>
                       </td>
-
-                      {/* USD Amount */}
                       <td className="py-2.5 px-3 whitespace-nowrap font-bold text-white">
-                        ${tx.amountUsd.toLocaleString()}
+                        ${Number(tx.amountUsd || 0).toLocaleString(undefined, { maximumFractionDigits: 0 })}
                       </td>
-
-                      {/* Token & Qty */}
-                      <td className="py-2.5 px-3 whitespace-nowrap">
-                        <div className="text-gray-200 font-bold">
-                          {tx.tokensAmount ? tx.tokensAmount.toLocaleString() : '—'}
-                        </div>
-                        {tx.priceAtExecution && (
-                          <div className="text-[10px] text-gray-500">
-                            @ ${tx.priceAtExecution < 0.01 ? tx.priceAtExecution.toFixed(6) : tx.priceAtExecution.toFixed(3)}
-                          </div>
-                        )}
+                      <td className="py-2.5 px-3 whitespace-nowrap text-gray-300">
+                        {tx.tokensAmount ? Number(tx.tokensAmount).toLocaleString(undefined, { maximumFractionDigits: 0 }) : '—'}
                       </td>
-
-                      {/* Chain */}
-                      <td className="py-2.5 px-3 whitespace-nowrap">
-                        <span className="px-1.5 py-0.5 bg-[#1C1C1C] text-gray-300 border border-[#333] text-[10px]">
-                          {tx.chain || 'Base'}
-                        </span>
-                      </td>
-
-                      {/* Smart Money Label */}
-                      <td className="py-2.5 px-3 whitespace-nowrap">
-                        <span className="text-[#D4AF37] font-bold text-[11px]">
-                          {tx.walletLabel}
-                        </span>
-                      </td>
-
-                      {/* Wallet Address */}
-                      <td className="py-2.5 px-3 whitespace-nowrap text-gray-400">
-                        <span title={tx.walletFull || tx.wallet}>{tx.wallet}</span>
-                      </td>
-
-                      {/* Time Ago */}
-                      <td className="py-2.5 px-3 whitespace-nowrap text-gray-400">
-                        {tx.timeAgo}
-                      </td>
-
-                      {/* Actions */}
-                      <td className="py-2.5 px-3 whitespace-nowrap text-right space-x-1.5">
-                        {tx.explorerUrl && (
+                      <td className="py-2.5 px-3 whitespace-nowrap text-gray-300">{tx.chain || '—'}</td>
+                      <td className="py-2.5 px-3 whitespace-nowrap text-[#D4AF37]">{tx.walletLabel || 'Unverified'}</td>
+                      <td className="py-2.5 px-3 whitespace-nowrap text-gray-400">{tx.wallet}</td>
+                      <td className="py-2.5 px-3 whitespace-nowrap text-gray-400">{tx.timeAgo}</td>
+                      <td className="py-2.5 px-3 whitespace-nowrap text-right">
+                        {tx.explorerUrl ? (
                           <a
                             href={tx.explorerUrl}
                             target="_blank"
                             rel="noopener noreferrer"
-                            className="px-2 py-1 bg-[#1A1A1A] hover:bg-[#252525] border border-[#333] text-gray-300 hover:text-white text-[10px] inline-flex items-center space-x-1"
-                            title="View Transaction on Explorer"
+                            className="px-2 py-1 bg-[#1A1A1A] border border-[#333] text-gray-300 hover:text-white text-[10px] inline-flex items-center gap-1"
                           >
                             <span>Explorer</span>
                             <ExternalLink className="w-2.5 h-2.5" />
                           </a>
+                        ) : (
+                          <span className="text-gray-600">—</span>
                         )}
-
-                        <button
-                          type="button"
-                          onClick={() => {
-                            haptic.playTerminalBlip('click');
-                            whaleWatcher.triggerTestWhaleAlert('VIRTUAL', tx.amountUsd);
-                          }}
-                          className="px-2 py-1 bg-[#1A1A1A] hover:bg-[#252525] border border-[#333] text-[#00FF41] text-[10px]"
-                          title="Simulate Alert Sound"
-                        >
-                          Ping 🔔
-                        </button>
                       </td>
                     </tr>
                   );

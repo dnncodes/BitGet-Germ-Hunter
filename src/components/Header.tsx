@@ -35,7 +35,7 @@ import { monetizationService } from '../utils/monetizationConfig';
 import { reviewQueueService } from '../utils/reviewQueueService';
 import { haptic } from '../utils/hapticFeedback';
 import { useFirebase } from '../contexts/FirebaseContext';
-import { DEFAULT_SCAN_CONFIG, ScanConfig } from '../engine/scanTypes';
+import { DEFAULT_SCAN_CONFIG, GermSnapshot, ScanConfig, ScanRun } from '../engine/scanTypes';
 
 interface HeaderProps {
   activeTab: 'radar' | 'assets' | 'whale_watch' | 'telegram' | 'sleuth' | 'bitget' | 'security' | 'portfolio' | 'eliminations' | 'architecture' | 'auditor' | 'history';
@@ -44,6 +44,8 @@ interface HeaderProps {
   isScanning: boolean;
   totalGems: number;
   scanConfig?: ScanConfig;
+  snapshots?: GermSnapshot[];
+  scanRun?: ScanRun | null;
   onOpenOnboarding?: () => void;
   onOpenMonetization?: () => void;
   onOpenReviewQueue?: () => void;
@@ -57,6 +59,8 @@ export const Header: React.FC<HeaderProps> = ({
   isScanning,
   totalGems,
   scanConfig = DEFAULT_SCAN_CONFIG,
+  snapshots = [],
+  scanRun = null,
   onOpenOnboarding,
   onOpenMonetization,
   onOpenReviewQueue,
@@ -412,7 +416,7 @@ export const Header: React.FC<HeaderProps> = ({
               }`}
             >
               <Send className="w-3.5 h-3.5 text-blue-400" />
-              <span>Telegram Alpha Feed (6 Channels)</span>
+              <span>Telegram Bot &amp; Dispatch</span>
             </button>
 
             <button
@@ -506,7 +510,7 @@ export const Header: React.FC<HeaderProps> = ({
               }`}
             >
               <ShieldCheck className="w-3.5 h-3.5 text-[#00FF41]" />
-              <span>QA Auditor v1.0 (7-Layer Anti-Hallucination)</span>
+              <span>QA Auditor (5-Layer Live Verifier)</span>
             </button>
 
             <button
@@ -525,8 +529,8 @@ export const Header: React.FC<HeaderProps> = ({
         </div>
       </div>
 
-      {/* 30-Day Historical Narrative Velocity Banner */}
-      <NarrativeVelocityChart />
+      {/* Live Multi-Chain Scan Distribution Banner */}
+      <NarrativeVelocityChart snapshots={snapshots} scanRun={scanRun} />
 
       {/* Gas Settings Modal */}
       {showGasSettings && (

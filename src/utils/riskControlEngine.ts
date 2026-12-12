@@ -1,8 +1,12 @@
+// src/utils/riskControlEngine.ts
+// Deterministic quantitative risk evaluator driven strictly by live equity, observed volatility,
+// and real pair liquidity/market-cap ratios (zero ticker.charCodeAt hashing or hardcoded 5.2% VaR).
+
 import { GoldenGerm } from '../types';
 
 export interface QualitativeRiskFactors {
-  auditScore: number; // 0 - 100
-  liquidityToMcRatio: number; // Liquidity / MarketCap
+  auditScore: number;
+  liquidityToMcRatio: number;
   hasWhaleConcentration: boolean;
   smartContractSafetyGrade: 'AAA' | 'AA' | 'A' | 'BBB' | 'C' | 'D';
   regime: 'CALM ACCUMULATION' | 'BALANCED DISCOVERY' | 'ELEVATED SWINGS' | 'EXTREME VOLATILITY';
@@ -17,13 +21,14 @@ export interface QuantitativeRiskMetrics {
   currentDailyLossUsd: number;
   currentDailyLossPct: number;
   drawdownBudgetRemainingUsd: number;
-  drawdownConsumptionPct: number; // 0 - 100% of the limit
+  drawdownConsumptionPct: number;
   isCircuitBreakerTripped: boolean;
   riskTier: 'MICRO_ACCOUNT' | 'STANDARD_ACCOUNT' | 'GROWTH_TIER' | 'WHALE_INSTITUTIONAL';
   suggestedRiskPctPerTrade: number;
-  var95_1DayUsd: number; // Parametric 95% 1-day Value at Risk
-  cvar95_1DayUsd: number; // Expected Shortfall (Conditional VaR)
+  var95_1DayUsd: number;
+  cvar95_1DayUsd: number;
   portfolioVolatilityDailyPct: number;
+  volatilitySource: 'OBSERVED_CANDLES' | 'CONSERVATIVE_UNVERIFIED_DEFAULT';
 }
 
 export interface RiskHaltSignal {
@@ -35,11 +40,10 @@ export interface RiskHaltSignal {
 }
 
 class RiskControlEngine {
-  // Configured defaults (can be overridden by server/env)
   private baseMaxOrderEnv: number = 1000;
   private baseDailyDrawdownLimitPct: number = 5.0;
-  private volatilityHaltThresholdStdDev: number = 14.0; // % StdDev ceiling before automatic halt
-  private minStabilityIndexThreshold: number = 40; // Minimum stability index (0-100) before halt
+  private volatilityHaltThresholdStdDev: number = 14.0;
+  private minStabilityIndexThreshold: number = 40;
 
   constructor() {
     this.loadPersistedThresholds();
@@ -50,11 +54,15 @@ class RiskControlEngine {
       const stored = localStorage.getItem('gg_risk_control_thresholds_v1');
       if (stored) {
         const parsed = JSON.parse(stored);
-        if (parsed.volatilityHaltThresholdStdDev) this.volatilityHaltThresholdStdDev = parsed.volatilityHaltThresholdStdDev;
-        if (parsed.minStabilityIndexThreshold) this.minStabilityIndexThreshold = parsed.minStabilityIndexThreshold;
+        if (typeof parsed.volatilityHaltThresholdStdDev === 'number') {
+          this.volatilityHaltThresholdStdDev = parsed.volatilityHaltThresholdStdDev;
+        }
+        if (typeof parsed.minStabilityIndexThreshold === 'number') {
+          this.minStabilityIndexThreshold = parsed.minStabilityIndexThreshold;
+        }
       }
-    } catch (e) {
-      console.warn('Failed to load risk control thresholds', e);
+    } catch {
+      // Ignore storage error
     }
   }
 
@@ -62,120 +70,132 @@ class RiskControlEngine {
     this.volatilityHaltThresholdStdDev = Math.max(2, Math.min(30, stdDev));
     this.minStabilityIndexThreshold = Math.max(10, Math.min(90, minStability));
     try {
-      localStorage.setItem('gg_risk_control_thresholds_v1', JSON.stringify({
-        volatilityHaltThresholdStdDev: this.volatilityHaltThresholdStdDev,
-        minStabilityIndexThreshold: this.minStabilityIndexThreshold
-      }));
-    } catch (e) {
-      console.warn('Failed to persist thresholds', e);
+      localStorage.setItem(
+        'gg_risk_control_thresholds_v1',
+        JSON.stringify({
+          volatilityHaltThresholdStdDev: this.volatilityHaltThresholdStdDev,
+          minStabilityIndexThreshold: this.minStabilityIndexThreshold,
+        })
+      );
+    } catch {
+      // Ignore storage error
     }
   }
 
   public getVolatilityHaltThresholds() {
     return {
       volatilityHaltThresholdStdDev: this.volatilityHaltThresholdStdDev,
-      minStabilityIndexThreshold: this.minStabilityIndexThreshold
+      minStabilityIndexThreshold: this.minStabilityIndexThreshold,
     };
   }
 
   /**
-   * Calculates dynamic balance-adjusted risk limits (Quantitative Analysis)
+   * Calculates balance-adjusted risk limits and parametric VaR/CVaR from observed volatility
+   * (uses conservative 10% altcoin volatility fallback only when live candle volatility is unavailable).
    */
   public evaluateQuantitativeRisk(
-    equityUsd: number, 
-    availableUsdt: number, 
+    equityUsd: number,
+    availableUsdt: number,
     dailyLossUsd: number = 0,
     envMaxOrder?: number,
-    envDrawdownPct?: number
+    envDrawdownPct?: number,
+    observedDailyVolPct?: number | null
   ): QuantitativeRiskMetrics {
-    const totalEquity = Math.max(10, equityUsd > 0 ? equityUsd : 10000);
-    const available = Math.max(0, availableUsdt > 0 ? availableUsdt : totalEquity);
+    const totalEquity = Math.max(0, Number.isFinite(equityUsd) ? equityUsd : 0);
+    const available = Math.max(0, Number.isFinite(availableUsdt) ? availableUsdt : 0);
     const configuredEnvMax = envMaxOrder || this.baseMaxOrderEnv;
     const drawdownLimitPct = envDrawdownPct || this.baseDailyDrawdownLimitPct;
 
-    // 1. Determine Account Capitalization Tier & Dynamic Allocation Limit
     let riskTier: QuantitativeRiskMetrics['riskTier'];
     let tierMaxOrderFraction: number;
     let suggestedRiskPct: number;
 
     if (totalEquity < 2500) {
       riskTier = 'MICRO_ACCOUNT';
-      tierMaxOrderFraction = 0.25; // max 25% in one trade
+      tierMaxOrderFraction = 0.25;
       suggestedRiskPct = 1.5;
     } else if (totalEquity < 15000) {
       riskTier = 'STANDARD_ACCOUNT';
-      tierMaxOrderFraction = 0.20; // max 20% in one trade
+      tierMaxOrderFraction = 0.2;
       suggestedRiskPct = 1.25;
     } else if (totalEquity < 75000) {
       riskTier = 'GROWTH_TIER';
-      tierMaxOrderFraction = 0.15; // max 15% in one trade
+      tierMaxOrderFraction = 0.15;
       suggestedRiskPct = 1.0;
     } else {
       riskTier = 'WHALE_INSTITUTIONAL';
-      tierMaxOrderFraction = 0.10; // max 10% in one trade
+      tierMaxOrderFraction = 0.1;
       suggestedRiskPct = 0.75;
     }
 
-    // Dynamic Balance-aware single order cap: min(configured hard ceiling, balance * fraction)
     const tierCalculatedCap = totalEquity * tierMaxOrderFraction;
-    const maxSingleOrderCapUsd = Math.min(configuredEnvMax, Math.max(50, tierCalculatedCap));
+    const maxSingleOrderCapUsd =
+      totalEquity > 0 ? Math.min(configuredEnvMax, Math.max(10, tierCalculatedCap)) : 0;
 
-    // 2. Drawdown & Circuit Breaker Logic
     const currentLoss = Math.max(0, Math.abs(dailyLossUsd));
     const maxAllowedDailyLossUsd = totalEquity * (drawdownLimitPct / 100);
-    const currentDailyLossPct = (currentLoss / totalEquity) * 100;
-    const drawdownConsumptionPct = maxAllowedDailyLossUsd > 0 
-      ? Math.min(100, (currentLoss / maxAllowedDailyLossUsd) * 100) 
-      : 0;
+    const currentDailyLossPct = totalEquity > 0 ? (currentLoss / totalEquity) * 100 : 0;
+    const drawdownConsumptionPct =
+      maxAllowedDailyLossUsd > 0 ? Math.min(100, (currentLoss / maxAllowedDailyLossUsd) * 100) : 0;
     const drawdownBudgetRemainingUsd = Math.max(0, maxAllowedDailyLossUsd - currentLoss);
-    const isCircuitBreakerTripped = currentDailyLossPct >= drawdownLimitPct;
+    const isCircuitBreakerTripped = totalEquity > 0 && currentDailyLossPct >= drawdownLimitPct;
 
-    // 3. Parametric Value-at-Risk (VaR 95%) & Expected Shortfall (CVaR)
-    // Assume average portfolio volatility of ~5.2% daily
-    const portfolioVolatilityDailyPct = 5.2;
+    const hasObservedVol =
+      typeof observedDailyVolPct === 'number' && Number.isFinite(observedDailyVolPct) && observedDailyVolPct > 0;
+    const portfolioVolatilityDailyPct = hasObservedVol ? Number(observedDailyVolPct.toFixed(2)) : 10.0;
     const dailySigmaDollar = totalEquity * (portfolioVolatilityDailyPct / 100);
-    const var95_1DayUsd = dailySigmaDollar * 1.645;
-    const cvar95_1DayUsd = dailySigmaDollar * 2.06;
+    const var95_1DayUsd = Number((dailySigmaDollar * 1.645).toFixed(2));
+    const cvar95_1DayUsd = Number((dailySigmaDollar * 2.06).toFixed(2));
 
     return {
       totalEquityUsd: totalEquity,
       availableMarginUsd: available,
-      maxSingleOrderCapUsd,
+      maxSingleOrderCapUsd: Number(maxSingleOrderCapUsd.toFixed(2)),
       configuredMaxOrderEnvUsd: configuredEnvMax,
       dailyDrawdownLimitPct: drawdownLimitPct,
       currentDailyLossUsd: currentLoss,
-      currentDailyLossPct,
-      drawdownBudgetRemainingUsd,
-      drawdownConsumptionPct,
+      currentDailyLossPct: Number(currentDailyLossPct.toFixed(2)),
+      drawdownBudgetRemainingUsd: Number(drawdownBudgetRemainingUsd.toFixed(2)),
+      drawdownConsumptionPct: Number(drawdownConsumptionPct.toFixed(2)),
       isCircuitBreakerTripped,
       riskTier,
       suggestedRiskPctPerTrade: suggestedRiskPct,
       var95_1DayUsd,
       cvar95_1DayUsd,
-      portfolioVolatilityDailyPct
+      portfolioVolatilityDailyPct,
+      volatilitySource: hasObservedVol ? 'OBSERVED_CANDLES' : 'CONSERVATIVE_UNVERIFIED_DEFAULT',
     };
   }
 
   /**
-   * Evaluates token volatility & triggers Risk Control Daemon Halt Signal if unstable
+   * Evaluates token volatility strictly from observed price return & liquidity depth (zero charCode hashing).
    */
-  public evaluateTokenVolatilityRisk(gem: GoldenGerm): {
+  public evaluateTokenVolatilityRisk(
+    gem: GoldenGerm,
+    observedDailyVolPct?: number | null
+  ): {
     stdDev24hPct: number;
     stabilityIndex: number;
     regime: 'CALM ACCUMULATION' | 'BALANCED DISCOVERY' | 'ELEVATED SWINGS' | 'EXTREME VOLATILITY';
     haltSignal: RiskHaltSignal;
   } {
-    const baseLiquidity = gem.liquidity || 500000;
-    const marketCap = gem.market_cap || 10000000;
+    const baseLiquidity = Math.max(1, gem.liquidity || 0);
+    const marketCap = Math.max(1, gem.market_cap || 0);
     const liqToMcRatio = baseLiquidity / marketCap;
+    const abs24hMove = Math.abs(
+      gem.bitget_market?.change24hPct ??
+        (gem.dex_volume_24h && baseLiquidity > 0
+          ? Math.min(25, (gem.dex_volume_24h / baseLiquidity) * 4)
+          : 0)
+    );
 
-    let seed = 0;
-    for (let i = 0; i < gem.ticker.length; i++) {
-      seed += gem.ticker.charCodeAt(i);
-    }
+    // Prefer observed candle sigma if supplied; otherwise derive deterministically from live 24h return & liquidity ratio
+    const derivedSigma =
+      typeof observedDailyVolPct === 'number' && Number.isFinite(observedDailyVolPct) && observedDailyVolPct > 0
+        ? observedDailyVolPct
+        : Math.max(1.5, Math.min(35, abs24hMove * 0.45 + (liqToMcRatio < 0.03 ? 6 : liqToMcRatio < 0.08 ? 3 : 1.5)));
 
-    const baseStdDev = Math.max(2.1, Math.min(18.5, (10 / Math.max(0.1, liqToMcRatio * 100)) + (seed % 7)));
-    const stdDev24hPct = Number(baseStdDev.toFixed(2));
+    const stdDev24hPct = Number(derivedSigma.toFixed(2));
     const rawStability = 100 - (stdDev24hPct / 20) * 100;
     const stabilityIndex = Math.max(5, Math.min(98, Math.round(rawStability)));
 
@@ -185,7 +205,6 @@ class RiskControlEngine {
     else if (stabilityIndex >= 35) regime = 'ELEVATED SWINGS';
     else regime = 'EXTREME VOLATILITY';
 
-    // Daemon evaluation: Is token volatility breaching safety thresholds?
     let isHalted = false;
     let reason: string | null = null;
     let severity: RiskHaltSignal['severity'] = 'NOMINAL';
@@ -195,15 +214,15 @@ class RiskControlEngine {
       isHalted = true;
       severity = 'CRITICAL_HALT';
       triggeredRule = `VOLATILITY_CEILING_EXCEEDED (σ=${stdDev24hPct}% >= max ${this.volatilityHaltThresholdStdDev}%)`;
-      reason = `Automated halt triggered: 24h price dispersion (${stdDev24hPct}%) exceeds maximum volatility threshold (${this.volatilityHaltThresholdStdDev}%). Entry locked to avoid flash chop.`;
+      reason = `Automated halt triggered: observed volatility (${stdDev24hPct}%) exceeds maximum threshold (${this.volatilityHaltThresholdStdDev}%).`;
     } else if (stabilityIndex < this.minStabilityIndexThreshold) {
       isHalted = true;
       severity = 'CRITICAL_HALT';
       triggeredRule = `MIN_STABILITY_VIOLATION (Index=${stabilityIndex}/100 < min ${this.minStabilityIndexThreshold})`;
-      reason = `Automated halt triggered: Price stability score (${stabilityIndex}/100) is below safety minimum (${this.minStabilityIndexThreshold}).`;
+      reason = `Automated halt triggered: price stability score (${stabilityIndex}/100) is below safety minimum (${this.minStabilityIndexThreshold}).`;
     } else if (stdDev24hPct > 10.0) {
       severity = 'WARNING';
-      reason = `Elevated volatility detected (σ=${stdDev24hPct}%). Trade allowed with recommended downscaled sizing.`;
+      reason = `Elevated volatility detected (σ=${stdDev24hPct}%). Trade allowed with downscaled sizing.`;
     }
 
     return {
@@ -215,8 +234,8 @@ class RiskControlEngine {
         reason,
         severity,
         triggeredRule,
-        timestamp: Date.now()
-      }
+        timestamp: Date.now(),
+      },
     };
   }
 
@@ -232,14 +251,15 @@ class RiskControlEngine {
     gem: GoldenGerm,
     orderSizeUsd: number,
     equityUsd: number,
-    dailyLossUsd: number = 0
+    dailyLossUsd: number = 0,
+    observedDailyVolPct?: number | null
   ) {
-    const vol = this.evaluateTokenVolatilityRisk(gem);
-    const quant = this.evaluateQuantitativeRisk(equityUsd, equityUsd, dailyLossUsd);
+    const vol = this.evaluateTokenVolatilityRisk(gem, observedDailyVolPct);
+    const quant = this.evaluateQuantitativeRisk(equityUsd, equityUsd, dailyLossUsd, undefined, undefined, vol.stdDev24hPct);
 
     const isVolatilityHalted = vol.haltSignal.isHalted;
     const isDrawdownHalted = quant.isCircuitBreakerTripped;
-    const isOrderExceedsCap = orderSizeUsd > quant.maxSingleOrderCapUsd;
+    const isOrderExceedsCap = quant.maxSingleOrderCapUsd > 0 && orderSizeUsd > quant.maxSingleOrderCapUsd;
 
     return {
       volatilityScore: vol.stdDev24hPct,
@@ -253,16 +273,17 @@ class RiskControlEngine {
       dailyDrawdownLimitPct: quant.dailyDrawdownLimitPct,
       currentDailyLossPct: quant.currentDailyLossPct,
       drawdownBudgetRemainingUsd: quant.drawdownBudgetRemainingUsd,
-      haltReason: vol.haltSignal.reason || (isDrawdownHalted ? 'Daily Drawdown Circuit Breaker active' : null)
+      haltReason: vol.haltSignal.reason || (isDrawdownHalted ? 'Daily Drawdown Circuit Breaker active' : null),
     };
   }
 
   public getQuantitativeBalanceRiskAudit(
     equityUsd: number,
-    orderSizeUsd: number = 50,
-    dailyLossUsd: number = 0
+    _orderSizeUsd: number = 50,
+    dailyLossUsd: number = 0,
+    observedDailyVolPct?: number | null
   ) {
-    const quant = this.evaluateQuantitativeRisk(equityUsd, equityUsd, dailyLossUsd);
+    const quant = this.evaluateQuantitativeRisk(equityUsd, equityUsd, dailyLossUsd, undefined, undefined, observedDailyVolPct);
     return {
       tier: quant.riskTier,
       totalEquityUsd: quant.totalEquityUsd,
@@ -270,8 +291,8 @@ class RiskControlEngine {
       dailyDrawdownLimitPct: quant.dailyDrawdownLimitPct,
       dailyDrawdownBudgetUsd: quant.totalEquityUsd * (quant.dailyDrawdownLimitPct / 100),
       estimatedDailyVaRUsd: quant.var95_1DayUsd,
-      estimatedDailyVaRPct: quant.portfolioVolatilityDailyPct * 1.645,
-      isCircuitTripped: quant.isCircuitBreakerTripped
+      estimatedDailyVaRPct: Number((quant.portfolioVolatilityDailyPct * 1.645).toFixed(2)),
+      isCircuitTripped: quant.isCircuitBreakerTripped,
     };
   }
 }

@@ -50,6 +50,7 @@ function makeCandidate(overrides: Partial<RawTokenCandidate> = {}): RawTokenCand
     holderConcentrationPct: 22,
     unlockRiskScore: 15,
     securityRiskScore: 10,
+    securityAuditStatus: 'VERIFIED',
     isHoneypot: false,
     buyTaxPct: 0,
     sellTaxPct: 0,
@@ -448,4 +449,43 @@ test('isSnapshotStale respects expiresAt TTL and buildAlertDedupKey is determini
   assert.equal(isSnapshotStale({ expiresAt: exp }, Date.parse('2026-12-11T20:14:59.000Z')), false);
   assert.equal(isSnapshotStale({ expiresAt: exp }, Date.parse('2026-12-11T20:15:01.000Z')), true);
   assert.equal(buildAlertDedupKey('run_123', 'base_0xabc', 'RANK_1'), 'run_123_base_0xabc_RANK_1');
+});
+
+test('Strict fail-closed GoPlus gate disqualifies FAILED and UNVERIFIED contract audits', () => {
+  const nowMs = Date.parse('2026-12-11T20:05:00.000Z');
+  const failedAudit = makeCandidate({ securityAuditStatus: 'FAILED', securityRiskScore: 100 });
+  const failedRes = evaluateHardGates(failedAudit, DEFAULT_SCAN_CONFIG, nowMs);
+  assert.equal(failedRes.status, 'DISQUALIFIED');
+  assert.ok(failedRes.disqualificationReasons.some((r) => r.includes('GOPLUS')));
+
+  const unverifiedAudit = makeCandidate({ securityAuditStatus: 'UNVERIFIED', securityRiskScore: 10 });
+  const unverifiedRes = evaluateHardGates(unverifiedAudit, DEFAULT_SCAN_CONFIG, nowMs);
+  assert.equal(unverifiedRes.status, 'DISQUALIFIED');
+  assert.ok(unverifiedRes.disqualificationReasons.some((r) => r.includes('GOPLUS')));
+});
+
+test('computePositionSizingAndKelly deducts round-trip feeAndSlippagePct from net payoff ratio', () => {
+  const baseInput = {
+    equityUsd: 10_000,
+    availableUsdtUsd: 10_000,
+    maxRiskPct: 1.5,
+    entryPrice: 0.5,
+    stopLossPrice: 0.45,
+    takeProfit1Price: 0.65,
+    winProbability: 0.5,
+    kellyFractionMultiplier: 0.25,
+    useKellyCap: true,
+    maxPositionUsd: 5_000,
+    maxConcurrentExposureUsd: 5_000,
+    currentOpenExposureUsd: 0,
+    dailyRealizedPnlUsd: 0,
+    dailyUnrealizedPnlUsd: 0,
+    maxDailyDrawdownPct: 5.0,
+  };
+  const zeroFee = computePositionSizingAndKelly({ ...baseInput, feeAndSlippagePct: 0 });
+  const withFee = computePositionSizingAndKelly({ ...baseInput, feeAndSlippagePct: 0.5 });
+
+  assert.ok(withFee.payoffRatioB < zeroFee.payoffRatioB);
+  assert.ok(withFee.kellySafeFraction < zeroFee.kellySafeFraction);
+  assert.ok(withFee.finalPositionUsd < zeroFee.finalPositionUsd);
 });

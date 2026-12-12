@@ -119,6 +119,94 @@ export function subscribeToAuth(cb: (user: User | null) => void): () => void {
   return onAuthStateChanged(auth, cb);
 }
 
+export async function getFirebaseIdToken(forceRefresh = false): Promise<string | null> {
+  const user = auth.currentUser;
+  if (!user) return null;
+  try {
+    return await user.getIdToken(forceRefresh);
+  } catch {
+    return null;
+  }
+}
+
+export interface FirestoreRiskControlState {
+  userId: string;
+  killSwitchEngaged: boolean;
+  killSwitchReason: string;
+  dailyDateUtc: string;
+  equityBaselineUsd: number;
+  dailyRealizedPnlUsd: number;
+  dailyUnrealizedPnlUsd: number;
+  maxDailyDrawdownPct: number;
+  circuitBreakerTripped: boolean;
+  updatedAt?: string;
+}
+
+export async function fetchUserRiskControlStateFromFirestore(
+  userId: string
+): Promise<FirestoreRiskControlState | null> {
+  const path = `users/${userId}/risk_controls/state`;
+  try {
+    const snap = await getDoc(doc(db, 'users', userId, 'risk_controls', 'state'));
+    if (!snap.exists()) return null;
+    const d = snap.data();
+    return {
+      userId: String(d.userId || userId),
+      killSwitchEngaged: Boolean(d.killSwitchEngaged),
+      killSwitchReason: String(d.killSwitchReason || ''),
+      dailyDateUtc: String(d.dailyDateUtc || new Date().toISOString().slice(0, 10)),
+      equityBaselineUsd: Number(d.equityBaselineUsd || 0),
+      dailyRealizedPnlUsd: Number(d.dailyRealizedPnlUsd || 0),
+      dailyUnrealizedPnlUsd: Number(d.dailyUnrealizedPnlUsd || 0),
+      maxDailyDrawdownPct: Number(d.maxDailyDrawdownPct || 5),
+      circuitBreakerTripped: Boolean(d.circuitBreakerTripped),
+      updatedAt: d.updatedAt?.toDate ? d.updatedAt.toDate().toISOString() : undefined,
+    };
+  } catch (err) {
+    handleFirestoreError(err, OperationType.GET, path);
+    return null;
+  }
+}
+
+export async function saveUserRiskControlStateToFirestore(
+  userId: string,
+  state: Omit<FirestoreRiskControlState, 'userId' | 'updatedAt'>
+): Promise<boolean> {
+  const path = `users/${userId}/risk_controls/state`;
+  try {
+    await setDoc(doc(db, 'users', userId, 'risk_controls', 'state'), {
+      userId,
+      killSwitchEngaged: Boolean(state.killSwitchEngaged),
+      killSwitchReason: String(state.killSwitchReason || '').slice(0, 300),
+      dailyDateUtc: String(state.dailyDateUtc || new Date().toISOString().slice(0, 10)).slice(0, 16),
+      equityBaselineUsd: Math.max(0, Number(state.equityBaselineUsd || 0)),
+      dailyRealizedPnlUsd: Number(state.dailyRealizedPnlUsd || 0),
+      dailyUnrealizedPnlUsd: Number(state.dailyUnrealizedPnlUsd || 0),
+      maxDailyDrawdownPct: Math.max(0.5, Math.min(50, Number(state.maxDailyDrawdownPct || 5))),
+      circuitBreakerTripped: Boolean(state.circuitBreakerTripped),
+      updatedAt: serverTimestamp(),
+    });
+    return true;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, path);
+    return false;
+  }
+}
+
+export async function fetchUserCommittedClientOidsFromFirestore(
+  userId: string
+): Promise<string[]> {
+  const path = `users/${userId}/idempotency`;
+  try {
+    const q = query(collection(db, 'users', userId, 'idempotency'), orderBy('createdAt', 'desc'), limit(200));
+    const snap = await getDocs(q);
+    return snap.docs.map((d) => String(d.data()?.clientOid || d.id));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, path);
+    return [];
+  }
+}
+
 // ============================================================================
 // Typed Firestore Persistence Helpers (strictly matching firestore.rules)
 // ============================================================================
@@ -683,6 +771,7 @@ export async function persistScanRunAndSnapshotsToFirestore(
       conflictedCount: run.conflictedCount,
       disqualifiedCount: run.disqualifiedCount,
       topSymbol: run.topSymbol ?? null,
+      macroRegime: run.macroRegime ?? null,
       errorMessage: run.errorMessage ?? null,
       createdAt: serverTimestamp(),
     });
@@ -725,6 +814,7 @@ export async function persistScanRunAndSnapshotsToFirestore(
         holderConcentrationPct: snap.holderConcentrationPct ?? null,
         unlockRiskScore: snap.unlockRiskScore ?? null,
         securityRiskScore: snap.securityRiskScore,
+        securityAuditStatus: snap.securityAuditStatus || 'UNVERIFIED',
         quantScore: snap.quantScore,
         quantBreakdown: snap.quantBreakdown,
         qualScore: snap.qualScore,

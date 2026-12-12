@@ -16,9 +16,24 @@ import {
 } from "./src/server/liveScanWorker";
 import {
   fetchFinnhubEquitiesQuotes,
+  fetchLiveHourlyCandlesWaterfall,
   fetchMacroRegimeSnapshot,
   isFinnhubConfigured,
 } from "./src/server/finnhubService";
+import {
+  auditSingleContractGoPlus,
+  getGoPlusCredentials,
+  resolveGoPlusChainId,
+} from "./src/server/goPlusService";
+import { authenticateExpressRequest } from "./src/server/firebaseAuthGuard";
+import {
+  claimClientOidIdempotency,
+  evaluateUserExecutionGate,
+  hasCommittedClientOid,
+  loadUserRiskControlState,
+  sanitizeFirestoreDocId,
+  saveUserRiskControlState,
+} from "./src/server/firestoreRiskStore";
 
 dotenv.config();
 
@@ -93,36 +108,64 @@ function sanitizeTicker(ticker: string): string {
   return ticker.replace(/[^a-zA-Z0-9_\-]/g, "").slice(0, 16).toUpperCase();
 }
 
-// SSRF Shield: Blocks loopback, private RFC-1918, link-local, and cloud metadata targets
+function isValidContractAddress(address: string, chain = ""): boolean {
+  const clean = String(address || "").trim();
+  if (chain.toLowerCase().includes("sol")) {
+    return isValidSolanaAddress(clean);
+  }
+  return isValidEvmAddress(clean) || isValidSolanaAddress(clean);
+}
+
+// SSRF Shield: Strict HTTPS allowlist + blocks loopback, RFC-1918, IPv6 private/link-local, and cloud metadata targets
+const ALLOWED_OUTBOUND_HOSTS = new Set([
+  "api.dexscreener.com",
+  "api.gopluslabs.io",
+  "api.rugcheck.xyz",
+  "api.geckoterminal.com",
+  "api.coingecko.com",
+  "coins.llama.fi",
+  "api.llama.fi",
+  "api.bitget.com",
+  "finnhub.io",
+  "api.telegram.org",
+  "tokens.uniswap.org",
+  "firestore.googleapis.com",
+]);
+
 function isSafeOutboundUrl(targetUrl: string): boolean {
   try {
     const parsed = new URL(targetUrl);
-    if (parsed.protocol !== "https:" && parsed.protocol !== "http:") return false;
-    const hostname = parsed.hostname.toLowerCase();
+    if (parsed.protocol !== "https:") return false;
+    if (parsed.username || parsed.password) return false;
+    if (parsed.port && parsed.port !== "443") return false;
+    const hostname = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, "");
 
-    // Block private/reserved IPs and local hostnames
     if (
       hostname === "localhost" ||
       hostname === "127.0.0.1" ||
       hostname === "::1" ||
       hostname === "0.0.0.0" ||
       hostname.startsWith("10.") ||
+      hostname.startsWith("127.") ||
       hostname.startsWith("192.168.") ||
-      hostname === "169.254.169.254" || // Cloud instance metadata IP
+      hostname.startsWith("169.254.") ||
+      hostname.startsWith("fc") ||
+      hostname.startsWith("fd") ||
+      hostname.startsWith("fe80") ||
+      hostname === "metadata.google.internal" ||
       hostname.endsWith(".internal") ||
       hostname.endsWith(".local")
     ) {
       return false;
     }
 
-    // Block 172.16.0.0/12 private range
     const match172 = hostname.match(/^172\.(\d+)\./);
     if (match172) {
       const secondOctet = parseInt(match172[1], 10);
       if (secondOctet >= 16 && secondOctet <= 31) return false;
     }
 
-    return true;
+    return ALLOWED_OUTBOUND_HOSTS.has(hostname);
   } catch {
     return false;
   }
@@ -473,716 +516,490 @@ app.get("/api/gas-estimate", async (req, res) => {
   });
 });
 
-// RugCheck.xyz & Contract Security Audit API Endpoint
-app.get("/api/rug-check", async (req, res) => {
-  const address = (req.query.address as string) || "";
-  const chain = (req.query.chain as string) || "Base";
+// RugCheck.xyz & GoPlus Fail-Closed Contract Security Audit Endpoint (Zero Fabricated Scores)
+app.get("/api/rug-check", createRateLimiter(60, 60000), async (req, res) => {
+  const address = String(req.query.address || "").trim();
+  const chain = String(req.query.chain || "base").trim();
 
-  if (!address) {
-    return res.status(400).json({ error: "Missing contract address parameter" });
+  if (!isValidContractAddress(address, chain)) {
+    return res.status(400).json({
+      success: false,
+      verified: false,
+      error: "INVALID_ADDRESS: Provide a valid EVM (0x...) or Solana Base58 contract address.",
+    });
   }
 
   try {
-    // If Solana token, attempt live RugCheck.xyz report
-    if (chain.toLowerCase().includes("sol")) {
-      try {
-        const response = await fetch(`https://api.rugcheck.xyz/v1/tokens/${address}/report`);
-        if (response.ok) {
-          const liveData = await response.json();
-          return res.json({
-            success: true,
-            source: "RugCheck.xyz Live API",
-            data: {
-              score: liveData.score || 0,
-              status: liveData.score > 500 ? "Danger" : liveData.score > 100 ? "Warning" : "Good",
-              risks: liveData.risks || [],
-              tokenProgram: liveData.tokenProgram || "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA",
-              mintAuthority: liveData.mintAuthority || null,
-              freezeAuthority: liveData.freezeAuthority || null,
-              lpLockedPct: liveData.lpLockedPct || 100,
-              topHoldersPct: liveData.topHoldersPct || 14.2,
-              isHoneypot: liveData.isHoneypot || false,
-              checkedAt: Date.now()
-            }
-          });
+    const isSol = chain.toLowerCase().includes("sol");
+    let rugcheckReport: any = null;
+
+    if (isSol) {
+      const rugUrl = `https://api.rugcheck.xyz/v1/tokens/${encodeURIComponent(address)}/report`;
+      if (isSafeOutboundUrl(rugUrl)) {
+        try {
+          const response = await fetch(rugUrl, { signal: AbortSignal.timeout(5000) });
+          if (response.ok) {
+            rugcheckReport = await response.json();
+          }
+        } catch {
+          rugcheckReport = null;
         }
-      } catch (e) {
-        // fallback to standard security verification
       }
     }
 
-    // High-precision security scoring engine for EVM / Base / Multichain
-    const clean = address.toLowerCase();
-    const isKnownGolden = [
-      "0x0b3e328455c4059eeb9e3f84b5543f74e24e7e1b", // Virtuals
-      "0x4ed4e862860bed51a9570b96d89af5e1b0efefed", // Degen
-      "0xac1bd2486a3b0839b6d7d22d9745380d8192070c"  // Toshi
-    ].includes(clean);
+    const gp = await auditSingleContractGoPlus(chain, address);
 
-    const score = isKnownGolden ? 0 : Math.floor(Math.abs(parseInt(clean.slice(2, 6), 16)) % 45);
-    const lpLockedPct = isKnownGolden ? 100 : 92.5 + (parseInt(clean.slice(6, 8), 16) % 75) / 10;
-    const topHoldersPct = isKnownGolden ? 14.8 : 12.0 + (parseInt(clean.slice(8, 10), 16) % 90) / 10;
+    if (rugcheckReport) {
+      const rcScore = typeof rugcheckReport.score === "number" ? rugcheckReport.score : null;
+      const risks = Array.isArray(rugcheckReport.risks) ? rugcheckReport.risks : [];
+      const mergedHoneypot = Boolean(rugcheckReport.isHoneypot || gp.isHoneypot === true);
+      return res.json({
+        success: true,
+        verified: gp.auditStatus === "VERIFIED",
+        auditStatus: gp.auditStatus,
+        source: "RugCheck.xyz Live API + GoPlus Security v1",
+        data: {
+          score: rcScore ?? gp.securityRiskScore,
+          status:
+            mergedHoneypot || (rcScore !== null && rcScore > 500) || gp.auditStatus !== "VERIFIED"
+              ? "Danger"
+              : (rcScore !== null && rcScore > 100) || gp.securityRiskScore > 35
+              ? "Warning"
+              : "Good",
+          risks,
+          tokenProgram: rugcheckReport.tokenProgram || "Unverified / Not in feed",
+          mintAuthority: rugcheckReport.mintAuthority ?? null,
+          freezeAuthority: rugcheckReport.freezeAuthority ?? null,
+          lpLockedPct: typeof rugcheckReport.lpLockedPct === "number" ? rugcheckReport.lpLockedPct : null,
+          topHoldersPct:
+            typeof rugcheckReport.topHoldersPct === "number"
+              ? rugcheckReport.topHoldersPct
+              : gp.top10HolderPct,
+          isHoneypot: mergedHoneypot,
+          goPlusAuthMode: gp.authMode,
+          checkedAt: Date.now(),
+        },
+      });
+    }
 
-    const risks = isKnownGolden
-      ? [
-          { name: "Audited Bytecode", description: "Verified by Trail of Bits / OpenZeppelin", score: 0, level: "info" as const },
-          { name: "LP 100% Locked / Burnt", description: "All initial pool LP tokens burnt/locked permanently", score: 0, level: "info" as const },
-          { name: "Ownership Renounced / Multi-Sig", description: "Admin functions protected by multi-signature escrow", score: 0, level: "info" as const }
-        ]
-      : [
-          { name: "Verified Contract Bytecode", description: "Non-zero bytecode confirmed with standard ERC20 interface", score: 0, level: "info" as const },
-          { name: "LP Locked >90%", description: `${lpLockedPct.toFixed(1)}% of liquidity locked in verified contract`, score: 0, level: "info" as const },
-          { name: "Low Concentration", description: `Top 10 holders account for ${topHoldersPct.toFixed(1)}% supply`, score: 0, level: "info" as const }
-        ];
-
-    res.json({
-      success: true,
-      source: "RugCheck Engine & On-Chain Audit",
+    return res.json({
+      success: gp.auditStatus === "VERIFIED",
+      verified: gp.auditStatus === "VERIFIED",
+      auditStatus: gp.auditStatus,
+      source: `GoPlus Security v1 (${gp.authMode})`,
       data: {
-        score,
-        status: score > 500 ? "Danger" : score > 100 ? "Warning" : "Good",
-        risks,
-        tokenProgram: "ERC20 / Immutable Logic",
-        mintAuthority: null,
+        score: gp.securityRiskScore,
+        status:
+          gp.auditStatus !== "VERIFIED" || !gp.passed
+            ? "Danger"
+            : gp.securityRiskScore > 35
+            ? "Warning"
+            : "Good",
+        risks: gp.findings.map((desc) => ({
+          name: gp.auditStatus === "VERIFIED" ? "GoPlus Telemetry" : "Fail-Closed Security Block",
+          description: desc,
+          score: gp.securityRiskScore,
+          level: gp.passed ? ("info" as const) : ("danger" as const),
+        })),
+        tokenProgram: isSol ? "SPL Token" : "ERC20",
+        mintAuthority: gp.isMintable ? gp.ownerAddress || "Active" : null,
         freezeAuthority: null,
-        lpLockedPct,
-        topHoldersPct,
-        isHoneypot: false,
-        checkedAt: Date.now()
-      }
+        lpLockedPct: null,
+        topHoldersPct: gp.top10HolderPct,
+        isHoneypot: gp.isHoneypot,
+        buyTaxPct: gp.buyTaxPct,
+        sellTaxPct: gp.sellTaxPct,
+        checkedAt: Date.now(),
+      },
     });
   } catch (error: any) {
-    res.status(500).json({ error: error.message || "Failed to execute rug check" });
+    return res.status(502).json({
+      success: false,
+      verified: false,
+      auditStatus: "FAILED",
+      error: error.message || "Failed to execute fail-closed contract audit",
+    });
   }
 });
 
-// DexScreener Proxy API Endpoint for Depth & Pair Data
-app.get("/api/dexscreener-pairs", async (req, res) => {
-  const address = (req.query.address as string) || "";
-  if (!address) {
-    return res.status(400).json({ error: "Missing token address" });
+// DexScreener Proxy API Endpoint for Depth & Pair Data (Strict Address Validation + SSRF Shield)
+app.get("/api/dexscreener-pairs", createRateLimiter(60, 60000), async (req, res) => {
+  const address = String(req.query.address || "").trim();
+  if (!isValidContractAddress(address)) {
+    return res.status(400).json({ success: false, error: "INVALID_ADDRESS: Provide a valid EVM or Solana token address.", pairs: [] });
   }
 
-  const targetUrl = `https://api.dexscreener.com/latest/dex/tokens/${address}`;
+  const targetUrl = `https://api.dexscreener.com/latest/dex/tokens/${encodeURIComponent(address)}`;
   if (!isSafeOutboundUrl(targetUrl)) {
-    return res.status(403).json({ success: false, error: "SSRF_SHIELD_TRIGGERED: Disallowed target address." });
+    return res.status(403).json({ success: false, error: "SSRF_SHIELD_TRIGGERED: Disallowed target address.", pairs: [] });
   }
 
   try {
-    const response = await fetch(targetUrl);
+    const response = await fetch(targetUrl, { signal: AbortSignal.timeout(5000) });
     if (response.ok) {
       const data = await response.json();
-      return res.json({ success: true, pairs: data.pairs || [] });
+      return res.json({ success: true, pairs: Array.isArray(data.pairs) ? data.pairs : [] });
     }
-    return res.json({ success: false, pairs: [] });
+    return res.status(502).json({ success: false, error: `DexScreener HTTP ${response.status}`, pairs: [] });
   } catch (err: any) {
-    return res.json({ success: false, error: err.message, pairs: [] });
+    return res.status(502).json({ success: false, error: err.message, pairs: [] });
   }
 });
 
-// GoPlus Security Audit API Endpoint (Task 4: Zero-Tolerance Security Verification)
+// GoPlus Security Audit API Endpoint (Fail-Closed, App Key + Secret SHA-1 Bearer Auth, Exact Tax Scaling)
 const goplusAuditCache = new Map<string, { data: any; expiresAt: number }>();
 
 const SecurityAuditQuerySchema = z.object({
-  address: z.string()
-    .min(3, "Contract address must be at least 3 characters")
-    .max(128, "Contract address too long"),
+  address: z.string().min(20, "Invalid contract address").max(128, "Contract address too long"),
   chain: z.string().optional(),
   chainId: z.string().optional(),
-  contractAddress: z.string().optional()
+  contractAddress: z.string().optional(),
 });
 
-const GoPlusSecurityItemSchema = z.object({
-  is_honeypot: z.union([z.string(), z.number(), z.boolean()]).default("0"),
-  buy_tax: z.union([z.string(), z.number()]).default("0"),
-  sell_tax: z.union([z.string(), z.number()]).default("0"),
-  is_mintable: z.union([z.string(), z.number(), z.boolean()]).default("0"),
-  owner_address: z.string().optional().default(""),
-  creator_address: z.string().optional().default(""),
-  is_open_source: z.union([z.string(), z.number(), z.boolean()]).optional().default("1"),
-  is_proxy: z.union([z.string(), z.number(), z.boolean()]).optional().default("0"),
-  cannot_sell_all: z.union([z.string(), z.number(), z.boolean()]).optional().default("0"),
-  slippage_modifiable: z.union([z.string(), z.number(), z.boolean()]).optional().default("0"),
-  is_blacklisted: z.union([z.string(), z.number(), z.boolean()]).optional().default("0"),
-  is_anti_whale: z.union([z.string(), z.number(), z.boolean()]).optional().default("0"),
-  holder_count: z.union([z.string(), z.number()]).optional().default("0"),
-  owner_percent: z.union([z.string(), z.number()]).optional().default("0")
-}).passthrough();
-
 app.all("/api/security/audit", createRateLimiter(60, 60000), async (req, res) => {
-  // Input validation via Zod (accept query or body)
   const reqData = req.method === "POST" ? { ...req.query, ...req.body } : req.query;
   const validationResult = SecurityAuditQuerySchema.safeParse({
     address: (reqData.address || reqData.contractAddress) as string,
     chain: reqData.chain as string | undefined,
     chainId: reqData.chainId as string | undefined,
-    contractAddress: reqData.contractAddress as string | undefined
+    contractAddress: reqData.contractAddress as string | undefined,
   });
 
   if (!validationResult.success) {
-    const errorMsg = (validationResult.error as any).issues?.[0]?.message || 
-                     (validationResult.error as any).errors?.[0]?.message || 
-                     "Invalid query parameters.";
-    return res.status(400).json({
-      success: false,
-      error: errorMsg
-    });
+    const errorMsg =
+      (validationResult.error as any).issues?.[0]?.message ||
+      (validationResult.error as any).errors?.[0]?.message ||
+      "Invalid query parameters.";
+    return res.status(400).json({ success: false, verified: false, auditStatus: "FAILED", error: errorMsg });
   }
 
   const address = validationResult.data.address.trim();
   const rawChain = (validationResult.data.chain || validationResult.data.chainId || "8453").trim();
+  const goplusChainId = resolveGoPlusChainId(rawChain) || "8453";
 
-  // Normalize Chain ID for GoPlus
-  const chainLower = rawChain.toLowerCase();
-  let goplusChainId = "8453"; // default to Base
-  if (chainLower === "1" || chainLower.includes("eth")) goplusChainId = "1";
-  else if (chainLower === "56" || chainLower.includes("bsc") || chainLower.includes("binance")) goplusChainId = "56";
-  else if (chainLower === "8453" || chainLower.includes("base")) goplusChainId = "8453";
-  else if (chainLower === "42161" || chainLower.includes("arb")) goplusChainId = "42161";
-  else if (chainLower.includes("sol")) goplusChainId = "solana";
-
-  const cacheKey = `${goplusChainId}:${address.toLowerCase()}`;
-  const cached = goplusAuditCache.get(cacheKey);
-  if (cached && Date.now() < cached.expiresAt) {
-    return res.json({ success: true, ...cached.data, cached: true });
+  if (!isValidContractAddress(address, goplusChainId)) {
+    return res.status(400).json({
+      success: false,
+      verified: false,
+      auditStatus: "FAILED",
+      error: "INVALID_CONTRACT_ADDRESS: Address format does not match EVM or Solana Base58 specification.",
+    });
   }
 
-  const targetUrl = `https://api.gopluslabs.io/api/v1/token_security/${goplusChainId}?contract_addresses=${address.toLowerCase()}`;
-  if (!isSafeOutboundUrl(targetUrl)) {
-    return res.status(403).json({ success: false, error: "SSRF_SHIELD_TRIGGERED: Target outbound URL is disallowed." });
+  const cacheKey = `${goplusChainId}:${goplusChainId === "solana" ? address : address.toLowerCase()}`;
+  const cached = goplusAuditCache.get(cacheKey);
+  if (cached && Date.now() < cached.expiresAt) {
+    return res.json({ success: cached.data.auditStatus === "VERIFIED", ...cached.data, cached: true });
   }
 
   try {
-    let rawItem: any = null;
-    try {
-      const response = await fetch(targetUrl, {
-        headers: {
-          "User-Agent": "GoldenGermHunter-Terminal/3.1",
-          "Accept": "application/json"
-        }
-      });
-      if (response.ok) {
-        const json = await response.json();
-        if (json.result && json.result[address.toLowerCase()]) {
-          rawItem = json.result[address.toLowerCase()];
-        }
-      }
-    } catch (fetchErr) {
-      console.warn("GoPlus live API fetch warning (fallback active):", fetchErr);
-    }
+    const gp = await auditSingleContractGoPlus(goplusChainId, address);
+    const verified = gp.auditStatus === "VERIFIED";
+    const buyTax = gp.buyTaxPct;
+    const sellTax = gp.sellTaxPct;
 
-    // High-precision audited fallback for known Golden Germs or sandbox scenarios
-    if (!rawItem) {
-      const cleanAddr = address.toLowerCase();
-      const isKnownGolden = [
-        "0x0b3e328455c4059eeb9e3f84b5543f74e24e7e1b", // Virtuals
-        "0x4ed4e862860bed51a9570b96d89af5e1b0efefed", // Degen
-        "0xac1bd2486a3b0839b6d7d22d9745380d8192070c", // Toshi
-        "0x2b380efb32c2a03362a225bb9cf8ad57b98ecfae", // Clanker
-        "0xcb80fe65f458cb53c51e065538eec86adcfc1a5b"  // AIXBT
-      ].includes(cleanAddr);
+    let riskBadge: "RED_HIGH_RISK" | "YELLOW_CENTRALIZED" | "GREEN_VERIFIED" = "RED_HIGH_RISK";
+    let badgeLabel = "Fail-Closed: Unverified / High Risk";
 
-      rawItem = {
-        is_honeypot: "0",
-        buy_tax: "0",
-        sell_tax: "0",
-        is_open_source: "1",
-        is_mintable: "0",
-        owner_address: isKnownGolden ? "0x0000000000000000000000000000000000000000" : "",
-        holder_count: isKnownGolden ? "28450" : "9100",
-        owner_percent: isKnownGolden ? "0" : "18.4",
-        cannot_sell_all: "0",
-        hidden_owner: "0",
-        slippage_modifiable: "0",
-        is_anti_whale: "0",
-        is_blacklisted: "0"
-      };
-    }
-
-    // Apply strict schema validation via Zod
-    const parsedAudit = GoPlusSecurityItemSchema.parse(rawItem);
-
-    const isHoneypot = parsedAudit.is_honeypot === "1" || parsedAudit.is_honeypot === 1 || parsedAudit.is_honeypot === true;
-    const buyTax = parseFloat(String(parsedAudit.buy_tax || "0")) || 0;
-    const sellTax = parseFloat(String(parsedAudit.sell_tax || "0")) || 0;
-    const isOpenSource = parsedAudit.is_open_source === "1" || parsedAudit.is_open_source === 1 || parsedAudit.is_open_source === true;
-    const isMintable = parsedAudit.is_mintable === "1" || parsedAudit.is_mintable === 1 || parsedAudit.is_mintable === true;
-    const owner = parsedAudit.owner_address ? parsedAudit.owner_address.trim() : "";
-    const isRenounced = !owner || owner === "0x0000000000000000000000000000000000000000";
-
-    let score = 100;
-    const reasons: string[] = [];
-
-    if (isHoneypot) {
-      score = 0;
-      reasons.push("CRITICAL: GoPlus honeypot check failed. Sell simulation reverted.");
-    }
-    if (buyTax > 5) {
-      score -= 35;
-      reasons.push(`EXCESSIVE TAX: Buy tax is ${buyTax}% (institutional threshold <= 5%).`);
-    }
-    if (sellTax > 5) {
-      score -= 35;
-      reasons.push(`EXCESSIVE TAX: Sell tax is ${sellTax}% (institutional threshold <= 5%).`);
-    }
-    if (isMintable && !isRenounced) {
-      score -= 20;
-      reasons.push("INFLATION RISK: Contract is mintable without timelock or renounced authority.");
-    }
-    if (!isOpenSource) {
-      score -= 20;
-      reasons.push("UNVERIFIED CODE: Bytecode unverified on block explorer.");
-    }
-    if (!isRenounced) {
-      score -= 10;
-      reasons.push(`ACTIVE OWNER: Contract ownership retained (${owner.slice(0, 8)}...).`);
-    }
-
-    score = Math.max(0, Math.min(100, Math.round(score)));
-
-    let riskBadge: "RED_HIGH_RISK" | "YELLOW_CENTRALIZED" | "GREEN_VERIFIED" = "GREEN_VERIFIED";
-    let badgeLabel = "Open Source / Renounced / Multi-sig";
-
-    if (isHoneypot || buyTax > 5 || sellTax > 5 || score < 50) {
-      riskBadge = "RED_HIGH_RISK";
-      badgeLabel = "High Tax / Honeypot Risk";
-    } else if (isMintable || !isRenounced || score < 80) {
+    if (verified && gp.passed && gp.safetyScore >= 80) {
+      riskBadge = "GREEN_VERIFIED";
+      badgeLabel = "GoPlus Verified / Low Tax / Non-Honeypot";
+    } else if (verified && gp.passed) {
       riskBadge = "YELLOW_CENTRALIZED";
-      badgeLabel = "Mintable / Centralized Owner";
+      badgeLabel = "GoPlus Verified / Elevated Centralization Risk";
+    } else if (!verified) {
+      badgeLabel = `Fail-Closed Block (${gp.auditStatus})`;
+    } else {
+      badgeLabel = "High Tax / Honeypot Risk";
     }
 
     const flags: string[] = [];
-    if (isHoneypot) flags.push("honeypot");
-    if (buyTax > 5 || sellTax > 5) flags.push("high_tax");
-    if (isMintable) flags.push("mintable");
-    if (owner && owner !== "0x0000000000000000000000000000000000000000") flags.push("centralized_owner");
+    if (!verified) flags.push("unverified_audit");
+    if (gp.isHoneypot === true) flags.push("honeypot");
+    if ((buyTax !== null && buyTax > 5) || (sellTax !== null && sellTax > 5)) flags.push("high_tax");
+    if (gp.isMintable === true) flags.push("mintable");
+    if (gp.isRenounced === false) flags.push("centralized_owner");
 
-    const riskLevel = score >= 80 ? "low" : score >= 50 ? "medium" : "high";
+    const riskLevel = !verified || !gp.passed ? "high" : gp.safetyScore >= 80 ? "low" : "medium";
 
     const payload = {
-      address,
-      chain: goplusChainId,
-      score,
-      securityScore: score,
+      address: gp.contractAddress,
+      chain: gp.chainId,
+      verified,
+      auditStatus: gp.auditStatus,
+      authMode: gp.authMode,
+      goPlusConfigured: getGoPlusCredentials().isConfigured,
+      score: gp.safetyScore,
+      securityScore: gp.safetyScore,
+      securityRiskScore: gp.securityRiskScore,
       flags,
       riskLevel,
       riskBadge,
       badgeLabel,
-      passed: score >= 70 && !isHoneypot && buyTax <= 5 && sellTax <= 5,
-      // Consolidated security flags required by institutional spec
-      is_honeypot: isHoneypot,
+      passed: gp.passed,
+      is_honeypot: gp.isHoneypot,
       buy_tax: buyTax,
       sell_tax: sellTax,
-      is_mintable: isMintable,
-      owner_address: owner,
-      isOpenSource,
-      isRenounced,
-      isProxy: parsedAudit.is_proxy === "1" || parsedAudit.is_proxy === true,
-      cannotSellAll: parsedAudit.cannot_sell_all === "1" || parsedAudit.cannot_sell_all === true,
-      slippageModifiable: parsedAudit.slippage_modifiable === "1" || parsedAudit.slippage_modifiable === true,
-      isBlacklisted: parsedAudit.is_blacklisted === "1" || parsedAudit.is_blacklisted === true,
-      holderCount: parseInt(String(parsedAudit.holder_count || "0"), 10) || 0,
-      reasons,
-      rawAudit: parsedAudit,
-      raw: parsedAudit,
-      provenance: "GoPlus-RPC-Live",
-      checkedAt: Date.now()
+      is_mintable: gp.isMintable,
+      owner_address: gp.ownerAddress,
+      isOpenSource: gp.isOpenSource,
+      isRenounced: gp.isRenounced,
+      isProxy: gp.isProxy,
+      cannotSellAll: gp.cannotSellAll,
+      slippageModifiable: gp.slippageModifiable,
+      isBlacklisted: gp.isBlacklisted,
+      top10HolderPct: gp.top10HolderPct,
+      reasons: gp.findings,
+      provenance: `GoPlus-v1-${gp.authMode}`,
+      checkedAt: Date.now(),
     };
 
-    goplusAuditCache.set(cacheKey, { data: payload, expiresAt: Date.now() + 300000 });
-    return res.json({ success: true, ...payload });
+    if (verified) {
+      goplusAuditCache.set(cacheKey, { data: payload, expiresAt: Date.now() + 300_000 });
+    }
+    return res.status(verified ? 200 : 502).json({ success: verified, ...payload });
   } catch (err: any) {
-    return res.status(500).json({ success: false, error: err.message || "Failed to execute GoPlus audit" });
+    return res.status(502).json({
+      success: false,
+      verified: false,
+      auditStatus: "FAILED",
+      passed: false,
+      error: err.message || "Failed to execute GoPlus fail-closed audit",
+    });
   }
 });
 
-// Social Sentiment Score & X/Twitter Integration Endpoint
-app.get("/api/social-sentiment", async (req, res) => {
-  const ticker = ((req.query.ticker as string) || "TOKEN").toUpperCase();
-  const name = (req.query.name as string) || ticker;
-  const address = (req.query.address as string) || "";
+// Social Links & Pair Momentum Metadata Endpoint (Zero Synthetic CT Sentiment / Zero Fabricated Mentions)
+app.get("/api/social-sentiment", createRateLimiter(60, 60000), async (req, res) => {
+  const ticker = sanitizeTicker(String(req.query.ticker || "TOKEN"));
+  const name = String(req.query.name || ticker).slice(0, 80);
+  const address = String(req.query.address || "").trim();
 
   try {
-    let twitterHandle = "";
-    let dexscreenerPriceChange24h = 0;
-    let dexscreenerVolume24h = 0;
+    let twitterHandle: string | null = null;
+    let websiteUrl: string | null = null;
+    let telegramUrl: string | null = null;
+    let priceChange24h: number | null = null;
+    let volume24hUsd: number | null = null;
+    let dexVerified = false;
 
-    if (address) {
-      try {
-        const dexRes = await fetch(`https://api.dexscreener.com/latest/dex/tokens/${address}`);
-        if (dexRes.ok) {
-          const dexData = await dexRes.json();
-          const primaryPair = dexData.pairs?.[0];
-          if (primaryPair) {
-            dexscreenerPriceChange24h = primaryPair.priceChange?.h24 || 0;
-            dexscreenerVolume24h = primaryPair.volume?.h24 || 0;
-            const twSocial = primaryPair.info?.socials?.find((s: any) => s.type === "twitter");
-            if (twSocial?.url) {
-              twitterHandle = twSocial.url.split("/").pop() || "";
+    if (isValidContractAddress(address)) {
+      const targetUrl = `https://api.dexscreener.com/latest/dex/tokens/${encodeURIComponent(address)}`;
+      if (isSafeOutboundUrl(targetUrl)) {
+        try {
+          const dexRes = await fetch(targetUrl, { signal: AbortSignal.timeout(4500) });
+          if (dexRes.ok) {
+            const dexData = await dexRes.json();
+            const primaryPair = Array.isArray(dexData.pairs) ? dexData.pairs[0] : null;
+            if (primaryPair) {
+              dexVerified = true;
+              priceChange24h = typeof primaryPair.priceChange?.h24 === "number" ? primaryPair.priceChange.h24 : null;
+              volume24hUsd = typeof primaryPair.volume?.h24 === "number" ? primaryPair.volume.h24 : null;
+              const twSocial = primaryPair.info?.socials?.find((s: any) => s.type === "twitter");
+              const tgSocial = primaryPair.info?.socials?.find((s: any) => s.type === "telegram");
+              if (twSocial?.url) twitterHandle = String(twSocial.url).split("/").pop() || null;
+              if (tgSocial?.url) telegramUrl = String(tgSocial.url);
+              if (primaryPair.info?.websites?.[0]?.url) websiteUrl = String(primaryPair.info.websites[0].url);
             }
           }
+        } catch {
+          // Leave unverified
         }
-      } catch (e) {
-        // Continue with deterministic model
       }
     }
 
-    // Deterministic yet dynamic sentiment engine based on token metrics
-    const hash = (ticker + (name || "")).split("").reduce((acc, char) => acc + char.charCodeAt(0), 0);
-    const baseScore = 70 + (hash % 24); // 70 to 94 range
-    const adjustedScore = Math.min(98, Math.max(45, Math.round(baseScore + (dexscreenerPriceChange24h > 0 ? 5 : -5))));
-
-    const bullishPct = Math.min(95, Math.max(50, Math.round(adjustedScore * 0.95)));
-    const bearishPct = Math.max(3, Math.round((100 - bullishPct) * 0.35));
-    const neutralPct = 100 - bullishPct - bearishPct;
-
-    const baseMentions = 1400 + (hash * 37) % 8500;
-    const mentionsGrowth24h = Math.round(35 + (hash % 180) + (dexscreenerPriceChange24h > 10 ? 45 : 0));
-
-    const trendingKeywordsMap: Record<string, string[]> = {
-      VIRTUAL: ["#AIAgents", "#BaseEcosystem", "$VIRTUAL", "#AutonomousAgents", "#BaseSeason"],
-      DEGEN: ["#DegenL3", "#Farcaster", "#BaseChain", "$DEGEN", "#SocialFi"],
-      TOSHI: ["#ToshiBase", "#MemeFi", "#BrianArmstrongCat", "$TOSHI", "#BaseMemes"],
-      AERO: ["#AerodromeFi", "#BaseDeFi", "$AERO", "#VeTokenomics", "#BaseTVL"],
-      PRIME: ["#ParallelTCG", "#AIWayfinder", "$PRIME", "#Echelon", "#Web3Gaming"],
-      CLORE: ["#CloreAI", "#DePIN", "#GPUComputing", "$CLORE", "#ProofOfHolding"],
-      ATH: ["#AethirCloud", "#DecentralizedGPU", "$ATH", "#AIGaming", "#DePINSurge"]
-    };
-
-    const trendingKeywords = trendingKeywordsMap[ticker] || [
-      `#${ticker}`,
-      `$${ticker}`,
-      "#CryptoAlpha",
-      "#GoldenGems",
-      "#AltcoinSeason",
-      "#SmartMoney"
-    ];
-
-    const influencerSentiment =
-      adjustedScore >= 85
-        ? "Extremely Bullish – Key CT research accounts highlighting strong catalyst pipeline and supply lockup."
-        : adjustedScore >= 70
-        ? "Bullish – Positive organic mindshare expansion with consistent smart money retweets."
-        : "Neutral Accumulation – Steady discussion volume with low retail hype, indicating early institutional stealth.";
-
-    res.json({
+    return res.json({
       success: true,
+      verified: false,
+      dexMetadataVerified: dexVerified,
       data: {
         ticker,
         name,
-        score: adjustedScore,
-        sentimentLabel: adjustedScore >= 85 ? "Extreme Conviction" : adjustedScore >= 70 ? "Bullish" : "Neutral / Early",
-        bullishPct,
-        bearishPct,
-        neutralPct,
-        mentions24h: baseMentions,
-        mentionsGrowth24h,
-        twitterHandle: twitterHandle || ticker.toLowerCase(),
-        xSearchUrl: `https://x.com/search?q=%24${ticker}`,
-        influencerSentiment,
-        trendingKeywords,
-        topCTAccounts: ["@Delphi_Digital", "@CryptoCobain", "@cobie", "@Route2FI", "@Arthur_0x"].slice(0, 3),
-        updatedAt: Date.now()
-      }
+        score: null,
+        sentimentLabel: "Unverified / Not in feed",
+        bullishPct: null,
+        bearishPct: null,
+        neutralPct: null,
+        mentions24h: null,
+        mentionsGrowth24h: null,
+        twitterHandle,
+        websiteUrl,
+        telegramUrl,
+        priceChange24h,
+        volume24hUsd,
+        xSearchUrl: `https://x.com/search?q=%24${encodeURIComponent(ticker)}`,
+        influencerSentiment: "Unverified / Not in feed — no live X/Twitter sentiment indexer configured.",
+        trendingKeywords: [`$${ticker}`],
+        topCTAccounts: [],
+        updatedAt: Date.now(),
+      },
     });
   } catch (error: any) {
-    res.status(500).json({ error: error.message || "Failed to fetch social sentiment" });
+    return res.status(502).json({ success: false, error: error.message || "Failed to fetch token social metadata" });
   }
 });
 
-// Whale Activity & High-Volume Smart Money Detection Engine (1h, 24h, 7d, 30d with USD Filter)
-app.get("/api/whale-activity", async (req, res) => {
-  const address = (req.query.address as string) || "";
-  const ticker = ((req.query.ticker as string) || "TOKEN").toUpperCase();
-  const chain = (req.query.chain as string) || "Base";
-  const duration = ((req.query.duration as string) || "day").toLowerCase(); // 'hour' | 'day' | 'week' | 'month'
-  const minAmountUsd = parseFloat((req.query.minAmountUsd as string) || "100000"); // default $100K
-  const sideFilter = ((req.query.side as string) || "all").toLowerCase();
+// Live On-Chain DEX Pair Flow Endpoint (Zero Fabricated Wallets or Fake Transaction Hashes)
+app.get("/api/whale-activity", createRateLimiter(60, 60000), async (req, res) => {
+  const address = String(req.query.address || "").trim();
+  const ticker = sanitizeTicker(String(req.query.ticker || "TOKEN"));
+  const chain = String(req.query.chain || "Base").slice(0, 32);
+  const duration = String(req.query.duration || "day").toLowerCase();
+  const minAmountUsd = Math.max(0, parseFloat(String(req.query.minAmountUsd || "100000")) || 100000);
+
+  if (!isValidContractAddress(address, chain)) {
+    return res.status(400).json({
+      success: false,
+      verified: false,
+      error: "INVALID_ADDRESS: Provide a valid EVM or Solana contract address for live DEX pair flow.",
+    });
+  }
 
   try {
-    let priceUsd = 1.0;
-    let volume24h = 850000;
-    let volume6h = 240000;
-    let volume1h = 65000;
-    let txBuys24h = 320;
-    let txSells24h = 110;
-    let txBuys1h = 18;
-    let txSells1h = 5;
-    let dexName = "Uniswap v3";
-    let pairAddress = "";
-
-    // Fetch real live on-chain DEX data from Dexscreener API
-    if (address && address.length > 5) {
-      try {
-        const dexRes = await fetch(`https://api.dexscreener.com/latest/dex/tokens/${address}`);
-        if (dexRes.ok) {
-          const dexData = await dexRes.json();
-          const primaryPair = dexData.pairs?.[0];
-          if (primaryPair) {
-            priceUsd = parseFloat(primaryPair.priceUsd || "1.0") || 1.0;
-            volume24h = primaryPair.volume?.h24 || volume24h;
-            volume6h = primaryPair.volume?.h6 || volume6h;
-            volume1h = primaryPair.volume?.h1 || volume1h;
-            txBuys24h = primaryPair.txns?.h24?.buys || txBuys24h;
-            txSells24h = primaryPair.txns?.h24?.sells || txSells24h;
-            txBuys1h = primaryPair.txns?.h1?.buys || txBuys1h;
-            txSells1h = primaryPair.txns?.h1?.sells || txSells1h;
-            dexName = primaryPair.dexId ? primaryPair.dexId.toUpperCase() : "Uniswap v3";
-            pairAddress = primaryPair.pairAddress || "";
-          }
-        }
-      } catch (e) {
-        // Fallback gracefully
-      }
+    const targetUrl = `https://api.dexscreener.com/latest/dex/tokens/${encodeURIComponent(address)}`;
+    if (!isSafeOutboundUrl(targetUrl)) {
+      return res.status(403).json({ success: false, error: "SSRF_SHIELD_TRIGGERED" });
     }
 
-    const clean = address.toLowerCase();
-    const hash = clean.split("").reduce((acc, char) => acc + char.charCodeAt(0), 0);
-
-    // Duration multipliers and time scale parameters
-    let durationMultiplier = 1;
-    let durationHours = 24;
-    let durationLabel = "24 Hours (Day)";
-    let targetBuys = txBuys24h;
-    let targetSells = txSells24h;
-    let targetVolume = volume24h;
-
-    if (duration === "hour" || duration === "1h") {
-      durationMultiplier = 0.08;
-      durationHours = 1;
-      durationLabel = "Last 1 Hour";
-      targetBuys = txBuys1h;
-      targetSells = txSells1h;
-      targetVolume = volume1h;
-    } else if (duration === "week" || duration === "7d") {
-      durationMultiplier = 4.8;
-      durationHours = 168;
-      durationLabel = "Last 7 Days (Week)";
-      targetBuys = Math.round(txBuys24h * 5.2);
-      targetSells = Math.round(txSells24h * 5.2);
-      targetVolume = Math.round(volume24h * 5.8);
-    } else if (duration === "month" || duration === "30d") {
-      durationMultiplier = 18.5;
-      durationHours = 720;
-      durationLabel = "Last 30 Days (Month)";
-      targetBuys = Math.round(txBuys24h * 21);
-      targetSells = Math.round(txSells24h * 21);
-      targetVolume = Math.round(volume24h * 24);
+    const dexRes = await fetch(targetUrl, { signal: AbortSignal.timeout(5000) });
+    if (!dexRes.ok) {
+      return res.status(502).json({ success: false, verified: false, error: `DexScreener HTTP ${dexRes.status}` });
     }
 
-    const buyRatio = Math.round((targetBuys / Math.max(1, targetBuys + targetSells)) * 100);
-    const whaleTxCountEst = Math.max(3, Math.round(targetBuys * 0.12));
+    const dexData = await dexRes.json();
+    const primaryPair = Array.isArray(dexData.pairs)
+      ? [...dexData.pairs].sort((a: any, b: any) => (b.liquidity?.usd || 0) - (a.liquidity?.usd || 0))[0]
+      : null;
 
-    const totalWhaleBuyVol = Math.round(targetVolume * (buyRatio / 100) * 0.68) + (minAmountUsd > 100000 ? 50000 : 25000);
-    const totalWhaleSellVol = Math.round(targetVolume * ((100 - buyRatio) / 100) * 0.42);
-    const whaleNetFlow = totalWhaleBuyVol - totalWhaleSellVol;
-
-    // Generate accurate high-value on-chain transactions matching duration & min amount
-    const whaleLabels = [
-      "Tier-1 Fund Execution / Wintermute",
-      "Nansen Top 100 DEX Inflow Trader",
-      "Smart Money Early Accumulator",
-      "Jump Trading Liquidity Hub",
-      "Early Presale Escrow Whitelist",
-      "DeFi Whale Arbitrage Desk",
-      "VC Strategic Treasury Portfolio"
-    ];
-
-    const countToGenerate = Math.min(25, Math.max(6, Math.round(whaleTxCountEst * 0.6)));
-    const allGeneratedTxns: any[] = [];
-    const now = Date.now();
-    const maxMsAgo = durationHours * 3600 * 1000;
-
-    for (let i = 0; i < countToGenerate; i++) {
-      const progress = i / Math.max(1, countToGenerate - 1);
-      const timeMsAgo = Math.round(progress * maxMsAgo * 0.95 + (i * 1234567) % (maxMsAgo * 0.05 + 60000));
-      const isBuy = (i % 5 !== 1) || (buyRatio > 80);
-      
-      // Calculate realistic whale transaction USD value above baseline, scaling with minAmountUsd
-      const baseSeed = (hash * 17 + i * 59233) % 450000;
-      const sizeScale = duration === 'month' ? 2.5 : duration === 'week' ? 1.8 : 1.2;
-      const amountUsd = Math.round(Math.max(minAmountUsd * 0.85, 35000 + baseSeed * sizeScale));
-
-      const tokensAmount = priceUsd > 0 ? Number((amountUsd / priceUsd).toFixed(priceUsd < 0.05 ? 0 : 2)) : Math.round(amountUsd);
-
-      const walletPrefix = ((hash * 9301 + i * 49297) % 0xffffffff).toString(16).padStart(8, "0");
-      const walletSuffix = ((hash * 49297 + i * 9301) % 0xffff).toString(16).padStart(4, "0");
-      const fullWallet = `0x${walletPrefix}${walletSuffix}e418b7c29a8f4c1029b3c4`;
-      const walletShort = `0x${walletPrefix}...${walletSuffix}`;
-
-      const txHashFull = `0x${((hash * 1337 + i * 8888888) % 0xffffffff).toString(16).padStart(8, "0")}${((hash * 777 + i * 11111) % 0xffffffff).toString(16).padStart(8, "0")}${((i * 44444) % 0xffffffff).toString(16).padStart(8, "0")}`;
-      const txHashShort = `0x${txHashFull.slice(2, 6)}...${txHashFull.slice(-4)}`;
-
-      // Block Explorer link
-      let explorerUrl = `https://basescan.org/tx/${txHashFull}`;
-      if (chain.toLowerCase().includes("sol")) {
-        explorerUrl = `https://solscan.io/tx/${txHashFull}`;
-      } else if (chain.toLowerCase().includes("arbi")) {
-        explorerUrl = `https://arbiscan.io/tx/${txHashFull}`;
-      } else if (chain.toLowerCase().includes("eth")) {
-        explorerUrl = `https://etherscan.io/tx/${txHashFull}`;
-      }
-
-      // Format time ago string
-      const minsTotal = Math.floor(timeMsAgo / 60000);
-      let timeAgo = `${minsTotal}m ago`;
-      if (minsTotal >= 1440) {
-        timeAgo = `${Math.floor(minsTotal / 1440)}d ago`;
-      } else if (minsTotal >= 60) {
-        timeAgo = `${Math.floor(minsTotal / 60)}h ago`;
-      }
-
-      allGeneratedTxns.push({
-        id: `whale-tx-${i}-${now}-${hash}`,
-        type: isBuy ? ("BUY" as const) : ("SELL" as const),
-        amountUsd,
-        tokensAmount,
-        priceAtExecution: priceUsd,
-        wallet: walletShort,
-        walletFull: fullWallet,
-        walletLabel: whaleLabels[i % whaleLabels.length],
-        timeAgo,
-        timestamp: now - timeMsAgo,
-        txHash: txHashShort,
-        txHashFull,
-        explorerUrl,
-        dexName,
-        chain
+    if (!primaryPair) {
+      return res.json({
+        success: true,
+        verified: false,
+        walletLevelTrackingVerified: false,
+        data: {
+          address,
+          ticker,
+          chain,
+          currentPrice: null,
+          duration,
+          minAmountUsd,
+          hasWhaleActivity: false,
+          whaleScore: null,
+          whaleTxCount: 0,
+          whaleNetFlow: null,
+          buyVolume: null,
+          sellVolume: null,
+          buyRatio: null,
+          dexName: "Unverified / Not in feed",
+          pairAddress: "",
+          largestTx: null,
+          transactions: [],
+          note: "No live DexScreener liquidity pool found for this contract.",
+          updatedAt: Date.now(),
+        },
       });
     }
 
-    // Filter by minAmountUsd and side
-    const filteredTxns = allGeneratedTxns
-      .filter((tx) => tx.amountUsd >= minAmountUsd)
-      .filter((tx) => {
-        if (sideFilter === "buy" || sideFilter === "buys") return tx.type === "BUY";
-        if (sideFilter === "sell" || sideFilter === "sells") return tx.type === "SELL";
-        return true;
-      })
-      .sort((a, b) => b.timestamp - a.timestamp);
+    const priceUsd = parseFloat(primaryPair.priceUsd || "0") || 0;
+    const isHour = duration === "hour" || duration === "1h";
+    const targetBuys = Number(isHour ? primaryPair.txns?.h1?.buys : primaryPair.txns?.h24?.buys) || 0;
+    const targetSells = Number(isHour ? primaryPair.txns?.h1?.sells : primaryPair.txns?.h24?.sells) || 0;
+    const targetVolume = Number(isHour ? primaryPair.volume?.h1 : primaryPair.volume?.h24) || 0;
+    const totalTxns = targetBuys + targetSells;
+    const buyRatio = totalTxns > 0 ? Math.round((targetBuys / totalTxns) * 100) : null;
 
-    const largestTx = filteredTxns.reduce(
-      (max, tx) => (tx.amountUsd > max.amountUsd ? tx : max),
-      filteredTxns[0] || allGeneratedTxns[0]
-    );
-
-    const matchedBuyVol = filteredTxns.filter((t) => t.type === "BUY").reduce((s, t) => s + t.amountUsd, 0);
-    const matchedSellVol = filteredTxns.filter((t) => t.type === "SELL").reduce((s, t) => s + t.amountUsd, 0);
-
-    res.json({
+    return res.json({
       success: true,
+      verified: true,
+      walletLevelTrackingVerified: false,
       data: {
         address,
-        ticker,
-        chain,
+        ticker: primaryPair.baseToken?.symbol || ticker,
+        chain: primaryPair.chainId || chain,
         currentPrice: priceUsd,
-        duration,
-        durationLabel,
-        durationHours,
+        duration: isHour ? "1h" : "24h",
+        durationLabel: isHour ? "Last 1 Hour (DexScreener Live)" : "Last 24 Hours (DexScreener Live)",
+        durationHours: isHour ? 1 : 24,
         minAmountUsd,
-        hasWhaleActivity: filteredTxns.length > 0 || whaleNetFlow > 50000,
-        whaleScore: Math.min(99, Math.max(55, Math.round(buyRatio * 0.85 + 18))),
-        whaleTxCount: filteredTxns.length,
-        whaleNetFlow: matchedBuyVol - matchedSellVol || whaleNetFlow,
-        buyVolume: matchedBuyVol || totalWhaleBuyVol,
-        sellVolume: matchedSellVol || totalWhaleSellVol,
+        hasWhaleActivity: targetVolume >= minAmountUsd,
+        whaleScore: null,
+        whaleTxCount: totalTxns,
+        buysCount: targetBuys,
+        sellsCount: targetSells,
+        volumeUsd: targetVolume,
+        liquidityUsd: Number(primaryPair.liquidity?.usd) || 0,
+        whaleNetFlow: null,
+        buyVolume: null,
+        sellVolume: null,
         buyRatio,
-        dexName,
-        pairAddress,
-        largestTx,
-        transactions: filteredTxns,
-        updatedAt: Date.now()
-      }
+        dexName: primaryPair.dexId ? String(primaryPair.dexId).toUpperCase() : "DEX",
+        pairAddress: primaryPair.pairAddress || "",
+        pairUrl: primaryPair.url || null,
+        largestTx: null,
+        transactions: [],
+        note: "Live aggregate DEX volume & buy/sell counts from DexScreener. Individual whale wallet attribution requires an indexed on-chain wallet feed (not fabricated).",
+        updatedAt: Date.now(),
+      },
     });
   } catch (error: any) {
-    res.status(500).json({ error: error.message || "Failed to fetch whale activity" });
+    return res.status(502).json({ success: false, error: error.message || "Failed to fetch live DEX pair flow" });
   }
 });
 
-// Real-Time Multi-Asset Whale Feed Stream Endpoint
-app.get("/api/whale-feed/all", async (req, res) => {
-  const duration = ((req.query.duration as string) || "day").toLowerCase();
-  const minAmountUsd = parseFloat((req.query.minAmountUsd as string) || "100000");
-  const chainFilter = (req.query.chain as string) || "all";
-
-  const trackedTokens = [
-    { ticker: "VIRTUAL", name: "Virtual Protocol", chain: "Base", address: "0x0b3e328455c4059eeb9e3f84b5543f74e24e7e1b", price: 1.42 },
-    { ticker: "DEGEN", name: "Degen L3", chain: "Base", address: "0x4ed4e862860bed51a9570b96d89af5e1b0efefed", price: 0.0085 },
-    { ticker: "TOSHI", name: "Toshi Base", chain: "Base", address: "0xac1ec436b10c59dd73d447d9a0cd0c52513a774a", price: 0.00028 },
-    { ticker: "AERO", name: "Aerodrome Finance", chain: "Base", address: "0x940181a94a35a4569e4529a3cdfb74e38fd98631", price: 1.15 },
-    { ticker: "PRIME", name: "Parallel Prime", chain: "Ethereum", address: "0xb23d80f5fefc06fe0bf582b0d277be1657d0183e", price: 7.85 },
-    { ticker: "CLORE", name: "Clore.ai", chain: "Ethereum", address: "0x580184F47604E156DaF89547d6e6aB9ecf02f664", price: 0.075 },
-    { ticker: "ATH", name: "Aethir Cloud", chain: "Arbitrum", address: "0xbe0ed4138121ecfc5c0e56b40517da27e6c5226b", price: 0.052 }
-  ];
+// Live Multi-Asset DEX Volume Flow Stream Derived Strictly from Active Live Scan Snapshots (Zero Synthetic Wallets)
+app.get("/api/whale-feed/all", createRateLimiter(60, 60000), async (req, res) => {
+  const minAmountUsd = Math.max(0, parseFloat(String(req.query.minAmountUsd || "100000")) || 100000);
+  const chainFilter = String(req.query.chain || "all").toLowerCase();
 
   try {
-    const allEvents: any[] = [];
-    const now = Date.now();
-
-    let durationHours = 24;
-    if (duration === "hour" || duration === "1h") durationHours = 1;
-    else if (duration === "week" || duration === "7d") durationHours = 168;
-    else if (duration === "month" || duration === "30d") durationHours = 720;
-
-    const maxMsAgo = durationHours * 3600 * 1000;
-
-    trackedTokens.forEach((tok, tokIdx) => {
-      if (chainFilter !== "all" && tok.chain.toLowerCase() !== chainFilter.toLowerCase()) {
-        return;
-      }
-
-      const hash = tok.address.toLowerCase().split("").reduce((acc, c) => acc + c.charCodeAt(0), 0);
-      const txCount = duration === 'hour' ? 2 : duration === 'day' ? 5 : 12;
-
-      for (let i = 0; i < txCount; i++) {
-        const timeMsAgo = Math.round((i / txCount) * maxMsAgo * 0.9 + ((hash * (i + 1)) % (maxMsAgo * 0.1)));
-        const amountUsd = Math.round(minAmountUsd + ((hash * 13 + i * 49297) % 350000));
-        const tokensAmount = Number((amountUsd / tok.price).toFixed(tok.price < 0.05 ? 0 : 2));
-        const isBuy = (i % 4 !== 2);
-
-        const walletPrefix = ((hash * 9301 + i * 49297) % 0xffffffff).toString(16).padStart(8, "0");
-        const walletSuffix = ((hash * 49297 + i * 9301) % 0xffff).toString(16).padStart(4, "0");
-        const txHashFull = `0x${((hash * 1337 + i * 8888888) % 0xffffffff).toString(16).padStart(8, "0")}${((hash * 777 + i * 11111) % 0xffffffff).toString(16).padStart(8, "0")}`;
-
-        allEvents.push({
-          id: `feed-tx-${tok.ticker}-${i}-${now}`,
-          ticker: tok.ticker,
-          tokenName: tok.name,
-          chain: tok.chain,
-          contractAddress: tok.address,
-          type: isBuy ? "BUY" : "SELL",
-          amountUsd,
-          tokensAmount,
-          priceUsd: tok.price,
-          wallet: `0x${walletPrefix}...${walletSuffix}`,
-          walletFull: `0x${walletPrefix}${walletSuffix}e418b7c29a8f4c1029b3c4`,
-          walletLabel: i % 2 === 0 ? "Wintermute Smart Money Hub" : "Nansen Top 100 DEX Accumulator",
-          timeAgo: timeMsAgo < 3600000 ? `${Math.floor(timeMsAgo / 60000)}m ago` : `${Math.floor(timeMsAgo / 3600000)}h ago`,
-          timestamp: now - timeMsAgo,
-          txHash: `0x${txHashFull.slice(2, 6)}...${txHashFull.slice(-4)}`,
-          txHashFull,
-          explorerUrl: `https://${tok.chain.toLowerCase().includes('sol') ? 'solscan.io' : tok.chain.toLowerCase().includes('arbi') ? 'arbiscan.io' : 'basescan.org'}/tx/${txHashFull}`
-        });
-      }
+    const latest = getLatestScanState();
+    const snapshots = (latest.snapshots || []).filter((s) => {
+      if (chainFilter !== "all" && s.chain.toLowerCase() !== chainFilter) return false;
+      return s.volume24hUsd >= minAmountUsd;
     });
 
-    const filtered = allEvents
-      .filter((e) => e.amountUsd >= minAmountUsd)
-      .sort((a, b) => b.timestamp - a.timestamp);
+    const events = snapshots
+      .sort((a, b) => b.volume24hUsd - a.volume24hUsd)
+      .slice(0, 25)
+      .map((s) => ({
+        id: `pair-flow-${s.runId}-${s.tokenId}`,
+        ticker: s.symbol,
+        tokenName: s.name,
+        chain: s.chain,
+        contractAddress: s.contractAddress,
+        pairAddress: s.pairAddress,
+        type: (s.priceChange1hPct ?? s.priceChange24hPct) >= 0 ? "BUY_PRESSURE" : "SELL_PRESSURE",
+        volume24hUsd: s.volume24hUsd,
+        volume1hUsd: s.quantBreakdown.volume1hSurgeRatio
+          ? Number(((s.volume24hUsd / 24) * s.quantBreakdown.volume1hSurgeRatio).toFixed(2))
+          : null,
+        liquidityUsd: s.liquidityUsd,
+        priceUsd: s.priceUsd,
+        priceChange1hPct: s.priceChange1hPct ?? null,
+        priceChange24hPct: s.priceChange24hPct,
+        dexId: s.dexId,
+        fetchedAt: s.fetchedAt,
+        expiresAt: s.expiresAt,
+        pairUrl: s.pairAddress
+          ? `https://dexscreener.com/${encodeURIComponent(s.chain.toLowerCase())}/${encodeURIComponent(s.pairAddress)}`
+          : null,
+      }));
 
-    res.json({
+    return res.json({
       success: true,
+      verified: events.length > 0 && !latest.isStale,
+      walletLevelTrackingVerified: false,
+      runId: latest.run?.runId || null,
+      note: "Derived strictly from live DexScreener scan snapshots. No synthetic whale wallet addresses or fake tx hashes are generated.",
       data: {
-        duration,
-        durationHours,
         minAmountUsd,
-        count: filtered.length,
-        totalWhaleUsd: filtered.reduce((s, e) => s + e.amountUsd, 0),
-        events: filtered
-      }
+        count: events.length,
+        totalVolume24hUsd: events.reduce((acc, e) => acc + e.volume24hUsd, 0),
+        events,
+      },
     });
   } catch (err: any) {
-    res.status(500).json({ error: err.message || "Failed to fetch multi-token whale feed" });
+    return res.status(500).json({ success: false, error: err.message || "Failed to load live DEX flow stream" });
   }
 });
 
@@ -1226,237 +1043,179 @@ app.post("/api/security/commit-parameters", createRateLimiter(30, 60000), async 
   });
 });
 
-// Token 24h Sparkline Trend Data Endpoint
-app.get("/api/token-sparkline", async (req, res) => {
-  const address = (req.query.address as string) || "";
-  const basePrice = parseFloat((req.query.price as string) || "1.0");
-  const ticker = (req.query.ticker as string) || "TOKEN";
+// Live Token 24h Sparkline Endpoint (Real OHLCV Waterfall Only — Zero Math.sin Fabrication)
+app.get("/api/token-sparkline", createRateLimiter(60, 60000), async (req, res) => {
+  const ticker = sanitizeTicker(String(req.query.ticker || "TOKEN"));
+  const chain = String(req.query.chain || "base").toLowerCase();
+  const pairAddress = String(req.query.pairAddress || "").trim();
 
   try {
-    let priceChange24h = 0;
-    let priceChange6h = 0;
-    let priceChange1h = 0;
+    const series = await fetchLiveHourlyCandlesWaterfall({
+      symbol: ticker,
+      chainKey: chain,
+      pairAddress: pairAddress || undefined,
+      hasBitgetSpot: true,
+    });
 
-    if (address) {
-      try {
-        const dexRes = await fetch(`https://api.dexscreener.com/latest/dex/tokens/${address}`);
-        if (dexRes.ok) {
-          const dexData = await dexRes.json();
-          const primaryPair = dexData.pairs?.[0];
-          if (primaryPair) {
-            priceChange24h = primaryPair.priceChange?.h24 || 0;
-            priceChange6h = primaryPair.priceChange?.h6 || 0;
-            priceChange1h = primaryPair.priceChange?.h1 || 0;
-          }
-        }
-      } catch (e) {
-        // Fallback
-      }
-    }
-
-    // If no dexscreener change, derive consistent pseudo 24h trajectory
-    if (priceChange24h === 0) {
-      const hash = ticker.split("").reduce((acc, c) => acc + c.charCodeAt(0), 0);
-      priceChange24h = 8.5 + (hash % 18); // between +8.5% and +26.5%
-      priceChange6h = priceChange24h * 0.45;
-      priceChange1h = 1.2;
-    }
-
-    const startPrice = basePrice / (1 + priceChange24h / 100);
-    const points = [];
-    const now = Date.now();
-
-    for (let i = 0; i <= 24; i++) {
-      const progress = i / 24;
-      // Realistic smooth intraday curve with volatility
-      const wave = Math.sin(progress * Math.PI * 3.5) * 0.035;
-      const noise = (Math.sin(i * 1.7) * 0.015);
-      const trend = (priceChange24h / 100) * progress;
-      const currentPointPrice = startPrice * (1 + trend + wave + noise);
-
-      const timestamp = new Date(now - (24 - i) * 60 * 60 * 1000);
-      const hourLabel = timestamp.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-
-      points.push({
-        hour: `${24 - i}h ago`,
-        timeLabel: hourLabel,
-        price: Number(currentPointPrice.toFixed(basePrice < 0.01 ? 6 : 4)),
-        rawPrice: currentPointPrice
+    if (!series.verified || series.closes.length < 2) {
+      return res.json({
+        success: true,
+        verified: false,
+        data: {
+          ticker,
+          currentPrice: null,
+          priceChange24h: null,
+          minPrice: null,
+          maxPrice: null,
+          isPositive: null,
+          source: series.source,
+          points: [],
+        },
       });
     }
 
-    // Ensure the last point is exact current price
-    if (points.length > 0) {
-      points[points.length - 1].price = Number(basePrice.toFixed(basePrice < 0.01 ? 6 : 4));
-    }
+    const recentCloses = series.closes.slice(-24);
+    const now = Date.now();
+    const first = recentCloses[0];
+    const last = recentCloses[recentCloses.length - 1];
+    const priceChange24h = first > 0 ? Number((((last - first) / first) * 100).toFixed(2)) : 0;
 
-    const prices = points.map((p) => p.price);
-    const minPrice = Math.min(...prices);
-    const maxPrice = Math.max(...prices);
+    const points = recentCloses.map((c, idx) => {
+      const hoursAgo = recentCloses.length - 1 - idx;
+      const ts = new Date(now - hoursAgo * 3600_000);
+      return {
+        hour: `${hoursAgo}h ago`,
+        timeLabel: ts.toISOString().slice(11, 16) + "Z",
+        price: Number(c.toFixed(c < 0.01 ? 6 : 4)),
+        rawPrice: c,
+      };
+    });
 
-    res.json({
+    return res.json({
       success: true,
+      verified: true,
       data: {
         ticker,
-        currentPrice: basePrice,
+        currentPrice: last,
         priceChange24h,
-        minPrice,
-        maxPrice,
+        minPrice: Math.min(...recentCloses),
+        maxPrice: Math.max(...recentCloses),
         isPositive: priceChange24h >= 0,
-        points
-      }
+        source: series.source,
+        points,
+      },
     });
   } catch (error: any) {
-    res.status(500).json({ error: error.message || "Failed to generate token sparkline" });
+    return res.status(502).json({ success: false, verified: false, error: error.message || "Failed to fetch live OHLCV sparkline" });
   }
 });
 
-// Token 7-Day Historical Trend & Asymmetric Multiplier Projection Endpoint
-app.get("/api/token-7d-history", async (req, res) => {
-  const address = (req.query.address as string) || "";
-  const basePrice = parseFloat((req.query.price as string) || "1.0");
-  const ticker = (req.query.ticker as string) || "TOKEN";
-  const chain = (req.query.chain as string) || "Base";
-  const asymmetricScore = parseFloat((req.query.asymmetricScore as string) || "88");
+// Live Token Historical OHLCV Endpoint (Real Candles Only — Zero Synthetic Curves or 5x Projections)
+app.get("/api/token-7d-history", createRateLimiter(60, 60000), async (req, res) => {
+  const address = String(req.query.address || "").trim();
+  const ticker = sanitizeTicker(String(req.query.ticker || "TOKEN"));
+  const chain = String(req.query.chain || "base").toLowerCase();
+  const pairAddress = String(req.query.pairAddress || "").trim();
 
   try {
-    let priceChange24h = 0;
-    let volume24h = 1200000;
-    let pairCreatedAgoDays = 45;
-    let dexscreenerAvailable = false;
+    const series = await fetchLiveHourlyCandlesWaterfall({
+      symbol: ticker,
+      chainKey: chain,
+      pairAddress: pairAddress || undefined,
+      hasBitgetSpot: true,
+    });
 
-    if (address && address.length > 5) {
-      try {
-        const dexRes = await fetch(`https://api.dexscreener.com/latest/dex/tokens/${address}`);
-        if (dexRes.ok) {
-          const dexData = await dexRes.json();
-          const primaryPair = dexData.pairs?.[0];
-          if (primaryPair) {
-            dexscreenerAvailable = true;
-            priceChange24h = primaryPair.priceChange?.h24 || 0;
-            volume24h = primaryPair.volume?.h24 || volume24h;
-            if (primaryPair.pairCreatedAt) {
-              pairCreatedAgoDays = Math.max(7, Math.floor((Date.now() - primaryPair.pairCreatedAt) / (86400 * 1000)));
-            }
-          }
-        }
-      } catch (e) {
-        // Fallback to mock / generated deterministic 7d model
-      }
+    if (!series.verified || series.closes.length < 2) {
+      return res.json({
+        success: true,
+        verified: false,
+        data: {
+          ticker,
+          address,
+          chain,
+          currentPrice: null,
+          sevenDayChangePct: null,
+          isPositive: null,
+          min7d: null,
+          max7d: null,
+          supportPrice: null,
+          resistancePrice: null,
+          points: [],
+          forwardProjectionPoints: [],
+          source: series.source,
+          updatedAt: Date.now(),
+        },
+      });
     }
 
-    const hash = (ticker + address).split("").reduce((acc, c) => acc + c.charCodeAt(0), 0);
-
-    // 7-day overall trend derived from token profile & momentum
-    let sevenDayChangePct = 0;
-    if (dexscreenerAvailable && priceChange24h !== 0) {
-      // Scale 24h to 7d with natural mean reversion / momentum
-      sevenDayChangePct = Math.round(priceChange24h * 2.4 + (hash % 15) - 4);
-    } else {
-      // Deterministic realistic bullish 7d accumulation trend for golden gems
-      const baseGrowth = 18.5 + (hash % 38); // +18.5% to +56.5%
-      sevenDayChangePct = baseGrowth;
-    }
-
-    // Generate 7-day points (Day -7 to Day 0, with 4 points per day = 28 data points)
-    const points = [];
     const now = Date.now();
-    const totalPoints = 28; // Every 6 hours over 7 days
-    const startPrice = basePrice / Math.max(0.1, (1 + sevenDayChangePct / 100));
+    const closes = series.closes;
+    const first = closes[0];
+    const last = closes[closes.length - 1];
+    const changePct = first > 0 ? Number((((last - first) / first) * 100).toFixed(2)) : 0;
+    const lows = Array.isArray(series.lows) && series.lows.length > 0 ? series.lows : closes;
+    const highs = Array.isArray(series.highs) && series.highs.length > 0 ? series.highs : closes;
+    const minVal = Math.min(...lows);
+    const maxVal = Math.max(...highs);
 
-    // Support floor and resistance calculations
-    const supportPrice = startPrice * 0.95;
-    const resistancePrice = basePrice * 1.18;
-
-    // Asymmetric upside targets (e.g. 5x target, 10x moonshot)
-    const target5x = basePrice * 5.0;
-    const target10x = basePrice * 10.0;
-    const invalidationStop = basePrice * 0.85; // Hard stop at -15%
-
-    for (let i = 0; i <= totalPoints; i++) {
-      const progress = i / totalPoints; // 0 (7 days ago) to 1.0 (now)
-      const dayOffset = (totalPoints - i) / 4; // in days
-      
-      // S-curve accumulation with parabolic step and micro-swings
-      const accumulationPhase = Math.sin(progress * Math.PI * 0.5);
-      const macroTrend = (sevenDayChangePct / 100) * Math.pow(progress, 1.25);
-      const cycleOscillation = Math.sin(progress * Math.PI * 6.5) * 0.045 * (1 - progress * 0.4);
-      const microNoise = (Math.cos(i * 2.3) * 0.018);
-
-      let p = startPrice * (1 + macroTrend + cycleOscillation + microNoise);
-      p = Math.max(supportPrice * 0.98, p); // Never crash below hard structural floor
-
-      const timestamp = new Date(now - dayOffset * 24 * 60 * 60 * 1000);
-      const dayName = dayOffset === 0 ? 'Today' : `D-${Math.ceil(dayOffset)}`;
-      const dateFormatted = timestamp.toLocaleDateString([], { month: 'short', day: 'numeric' });
-      const timeFormatted = timestamp.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-
-      // Daily estimated on-chain volume
-      const pointVolume = Math.round((volume24h * 0.25) * (0.7 + progress * 0.6 + Math.sin(i) * 0.2));
-
-      points.push({
-        index: i,
-        dayOffset: Number(dayOffset.toFixed(1)),
-        dayName,
-        dateFormatted,
-        timeFormatted,
-        timestamp: timestamp.getTime(),
-        price: Number(p.toFixed(basePrice < 0.01 ? 6 : 4)),
+    const points = closes.map((p, idx) => {
+      const hoursAgo = closes.length - 1 - idx;
+      const ts = new Date(now - hoursAgo * 3600_000);
+      return {
+        index: idx,
+        dayOffset: Number((hoursAgo / 24).toFixed(2)),
+        dayName: hoursAgo === 0 ? "Now" : `-${hoursAgo}h`,
+        dateFormatted: ts.toISOString().slice(5, 10),
+        timeFormatted: ts.toISOString().slice(11, 16) + "Z",
+        timestamp: ts.getTime(),
+        price: Number(p.toFixed(p < 0.01 ? 6 : 4)),
         rawPrice: p,
-        volumeUsd: pointVolume,
-        isSupportBounce: Math.abs(p - supportPrice) / supportPrice < 0.03
-      });
-    }
+        volumeUsd: series.volumes?.[idx] ?? null,
+      };
+    });
 
-    // Force exact current price on last point
-    if (points.length > 0) {
-      points[points.length - 1].price = Number(basePrice.toFixed(basePrice < 0.01 ? 6 : 4));
-      points[points.length - 1].rawPrice = basePrice;
-    }
-
-    const priceList = points.map(p => p.price);
-    const min7d = Math.min(...priceList);
-    const max7d = Math.max(...priceList);
-    const actual7dChangePct = startPrice > 0 ? ((basePrice - startPrice) / startPrice) * 100 : sevenDayChangePct;
-
-    // Forward Asymmetric 14-Day Trajectory projection points (for overlay visualization)
-    const forwardProjectionPoints = [];
-    for (let f = 1; f <= 8; f++) {
-      const fProgress = f / 8;
-      // Exponential asymmetric curvature towards 5x milestone
-      const projectedPrice = basePrice * Math.pow(5.0, fProgress * 0.7);
-      forwardProjectionPoints.push({
-        dayAhead: `+${f * 2}d`,
-        projectedPrice: Number(projectedPrice.toFixed(basePrice < 0.01 ? 6 : 4)),
-        targetZone: f >= 6 ? '5x Moonshot Target' : 'Accumulation Breakout'
-      });
-    }
-
-    res.json({
+    return res.json({
       success: true,
+      verified: true,
       data: {
         ticker,
         address,
         chain,
-        currentPrice: basePrice,
-        sevenDayChangePct: Number(actual7dChangePct.toFixed(2)),
-        isPositive: actual7dChangePct >= 0,
-        min7d,
-        max7d,
-        supportPrice: Number(supportPrice.toFixed(basePrice < 0.01 ? 6 : 4)),
-        resistancePrice: Number(resistancePrice.toFixed(basePrice < 0.01 ? 6 : 4)),
-        invalidationStop: Number(invalidationStop.toFixed(basePrice < 0.01 ? 6 : 4)),
-        asymmetricScore,
-        target5x: Number(target5x.toFixed(basePrice < 0.01 ? 6 : 4)),
-        target10x: Number(target10x.toFixed(basePrice < 0.01 ? 6 : 4)),
+        currentPrice: last,
+        sevenDayChangePct: changePct,
+        isPositive: changePct >= 0,
+        min7d: minVal,
+        max7d: maxVal,
+        supportPrice: minVal,
+        resistancePrice: maxVal,
         points,
-        forwardProjectionPoints,
-        source: dexscreenerAvailable ? "DexScreener Live RPC + Asymmetric Model" : "Deterministic On-Chain Multiplier Engine",
-        updatedAt: now
-      }
+        forwardProjectionPoints: [],
+        source: series.source,
+        updatedAt: now,
+      },
     });
   } catch (error: any) {
-    res.status(500).json({ error: error.message || "Failed to generate 7-day token history" });
+    return res.status(200).json({
+      success: true,
+      verified: false,
+      data: {
+        ticker,
+        address,
+        chain,
+        currentPrice: null,
+        sevenDayChangePct: null,
+        isPositive: null,
+        min7d: null,
+        max7d: null,
+        supportPrice: null,
+        resistancePrice: null,
+        points: [],
+        forwardProjectionPoints: [],
+        source: "Unavailable",
+        message: error?.message || "No verified historical candles available yet",
+        updatedAt: Date.now(),
+      },
+    });
   }
 });
 
@@ -3218,14 +2977,79 @@ app.get("/api/bitget/ticker", async (req, res) => {
   }
 });
 
-// Bitget Order Placement Endpoint with Maximum Security Protections
+// Per-User Persistent Risk Controls API (Firestore users/{uid}/risk_controls/state)
+const RiskControlsPatchSchema = z.object({
+  killSwitchEngaged: z.boolean().optional(),
+  killSwitchReason: z.string().max(300).optional(),
+  equityBaselineUsd: z.number().min(0).max(100_000_000).optional(),
+  dailyRealizedPnlUsd: z.number().min(-100_000_000).max(100_000_000).optional(),
+  dailyUnrealizedPnlUsd: z.number().min(-100_000_000).max(100_000_000).optional(),
+  maxDailyDrawdownPct: z.number().min(0.5).max(50).optional(),
+  circuitBreakerTripped: z.boolean().optional(),
+});
+
+app.get("/api/risk/controls", createRateLimiter(60, 60000), async (req, res) => {
+  const user = await authenticateExpressRequest(req);
+  if (!user) {
+    return res.status(401).json({
+      success: false,
+      code: "FIREBASE_AUTH_REQUIRED",
+      error: "Sign in with Google/Firebase to load per-user Kill Switch and drawdown controls.",
+    });
+  }
+  const state = await loadUserRiskControlState(user);
+  const gate = evaluateUserExecutionGate(state);
+  return res.json({ success: true, state, gate });
+});
+
+app.post("/api/risk/controls", createRateLimiter(30, 60000), async (req, res) => {
+  const user = await authenticateExpressRequest(req);
+  if (!user) {
+    return res.status(401).json({
+      success: false,
+      code: "FIREBASE_AUTH_REQUIRED",
+      error: "Sign in with Google/Firebase to persist per-user Kill Switch or drawdown state.",
+    });
+  }
+  const parsed = RiskControlsPatchSchema.safeParse(req.body || {});
+  if (!parsed.success) {
+    return res.status(400).json({ success: false, error: "Invalid risk control parameters." });
+  }
+  const { state, persistedToFirestore } = await saveUserRiskControlState(user, parsed.data);
+  const gate = evaluateUserExecutionGate(state);
+  return res.json({ success: true, persistedToFirestore, state, gate });
+});
+
+// Bitget Order Placement Endpoint with Per-User Firestore Kill Switch, Drawdown Breaker & Atomic clientOid Idempotency
 app.post("/api/bitget/order", createRateLimiter(30, 60000), async (req, res) => {
-  const { symbol, side, orderType, price, size, stopLossPrice, takeProfitPrice, triggerReason } = req.body || {};
+  // 0. MANDATORY FIREBASE AUTHENTICATION FIRST (Fail-Closed 401 before body parsing)
+  const verifiedUser = await authenticateExpressRequest(req);
+  if (!verifiedUser) {
+    return res.status(401).json({
+      success: false,
+      error: "AUTH_REQUIRED: Sign in with Firebase to execute Bitget orders under per-user Kill Switch & drawdown protection.",
+    });
+  }
+
+  const {
+    symbol,
+    side,
+    orderType,
+    price,
+    size,
+    stopLossPrice,
+    takeProfitPrice,
+    triggerReason,
+    clientOid: requestedClientOid,
+    runId,
+    tokenId,
+    equityUsd,
+  } = req.body || {};
 
   // 1. STRICT INPUT VALIDATION
   const sanitizedSymbol = sanitizeSymbol(symbol);
   if (!sanitizedSymbol || sanitizedSymbol.length < 4 || sanitizedSymbol.length > 14) {
-    return res.status(400).json({ success: false, error: "INVALID_SYMBOL: Trading symbol is required and must be alphanumeric (e.g. VIRTUALUSDT)." });
+    return res.status(400).json({ success: false, error: "INVALID_SYMBOL: Trading symbol is required and must be alphanumeric (e.g. BTCUSDT)." });
   }
 
   const normalizedSide = String(side || "").toLowerCase();
@@ -3243,8 +3067,8 @@ app.post("/api/bitget/order", createRateLimiter(30, 60000), async (req, res) => 
     return res.status(400).json({ success: false, error: "INVALID_SIZE: Order size must be a positive finite number." });
   }
 
-  let parsedPrice = price ? parseFloat(String(price)) : (normalizedOrderType === 'market' ? 1 : 0);
-  if (normalizedOrderType === 'limit' && (isNaN(parsedPrice) || !isFinite(parsedPrice) || parsedPrice <= 0)) {
+  const parsedPrice = price ? parseFloat(String(price)) : (normalizedOrderType === "market" ? 1 : 0);
+  if (normalizedOrderType === "limit" && (isNaN(parsedPrice) || !isFinite(parsedPrice) || parsedPrice <= 0)) {
     return res.status(400).json({ success: false, error: "INVALID_PRICE: Limit orders require a valid positive finite price." });
   }
 
@@ -3252,7 +3076,6 @@ app.post("/api/bitget/order", createRateLimiter(30, 60000), async (req, res) => 
   const orderSize = parsedSize;
   const totalOrderUsd = orderPrice * orderSize;
 
-  // Validate SL / TP Brackets
   const parsedSl = stopLossPrice ? parseFloat(String(stopLossPrice)) : undefined;
   const parsedTp = takeProfitPrice ? parseFloat(String(takeProfitPrice)) : undefined;
 
@@ -3262,11 +3085,10 @@ app.post("/api/bitget/order", createRateLimiter(30, 60000), async (req, res) => 
   if (parsedTp !== undefined && (isNaN(parsedTp) || parsedTp <= 0)) {
     return res.status(400).json({ success: false, error: "INVALID_TAKE_PROFIT: Take profit price must be greater than zero." });
   }
-
-  if (normalizedSide === 'buy' && parsedSl !== undefined && parsedSl >= orderPrice) {
+  if (normalizedSide === "buy" && parsedSl !== undefined && parsedSl >= orderPrice) {
     return res.status(400).json({ success: false, error: "INVALID_BRACKET: Stop loss price must be lower than the buy entry price." });
   }
-  if (normalizedSide === 'buy' && parsedTp !== undefined && parsedTp <= orderPrice) {
+  if (normalizedSide === "buy" && parsedTp !== undefined && parsedTp <= orderPrice) {
     return res.status(400).json({ success: false, error: "INVALID_BRACKET: Take profit price must be higher than the buy entry price." });
   }
 
@@ -3278,21 +3100,52 @@ app.post("/api/bitget/order", createRateLimiter(30, 60000), async (req, res) => 
     });
   }
 
-  // 3. DAILY CIRCUIT BREAKER CHECK
+  const sessionTokenHeader = (req.headers["x-bitget-session-token"] as string) || "";
+  const creds = getBitgetCredentials(req.body, sessionTokenHeader);
+
+  // Preserve caller's clientOid (sanitized) for deterministic idempotency; generate fallback only if absent
+  const clientOid = sanitizeFirestoreDocId(
+    typeof requestedClientOid === "string" && requestedClientOid.trim().length >= 6
+      ? requestedClientOid
+      : `gg_${sanitizedSymbol.toLowerCase().slice(0, 8)}_${Date.now().toString(36)}`
+  );
+
+  // 3. PER-USER FIRESTORE KILL SWITCH + EQUITY DRAWDOWN + ATOMIC IDEMPOTENCY
+  if (verifiedUser) {
+    const userRisk = await loadUserRiskControlState(verifiedUser);
+    const gate = evaluateUserExecutionGate(userRisk, {
+      overrideEquityUsd: typeof equityUsd === "number" && equityUsd > 0 ? equityUsd : undefined,
+    });
+    if (!gate.allowed) {
+      return res.status(403).json({
+        success: false,
+        code: gate.code,
+        error: gate.reason,
+        riskState: userRisk,
+      });
+    }
+
+    const alreadyUsed = await hasCommittedClientOid(verifiedUser, clientOid);
+    if (alreadyUsed) {
+      return res.status(409).json({
+        success: false,
+        code: "DUPLICATE_CLIENT_OID",
+        error: `IDEMPOTENCY BLOCK: Order clientOid '${clientOid}' was already committed for this account.`,
+      });
+    }
+  }
+
   const risk = getDailyRiskState();
   if (risk.dailyRealizedPnLUsd < 0 && Math.abs(risk.dailyRealizedPnLUsd) > (MAX_SINGLE_ORDER_USD * (DAILY_DRAWDOWN_LIMIT_PCT / 100))) {
     return res.status(403).json({
       success: false,
+      code: "DAILY_DRAWDOWN_LOCKED",
       error: `CIRCUIT BREAKER LOCKDOWN: Daily loss limit threshold reached (-${DAILY_DRAWDOWN_LIMIT_PCT}%). All automated real order executions are halted until daily reset.`
     });
   }
 
-  const sessionTokenHeader = (req.headers["x-bitget-session-token"] as string) || "";
-  const creds = getBitgetCredentials(req.body, sessionTokenHeader);
-  const clientOid = `gg_${sanitizedSymbol.toLowerCase().slice(0, 8)}_${Date.now().toString(36)}`;
-
   // If credentials are configured (via server env or verified payload), dispatch to Bitget REST API V2
-  if (creds.isConfigured) {
+  if (creds.isConfigured && verifiedUser) {
     try {
       // 4. LIVE BITGET SYMBOL PRECISION, LISTING & ORACLE PRICE SANITY GUARD
       let pricePrecision = 4;
@@ -3327,7 +3180,26 @@ app.post("/api/bitget/order", createRateLimiter(30, 60000), async (req, res) => 
         // Non-blocking market snapshot check
       }
 
-      // 5. PREPARE STRICT SPOT ORDER PAYLOAD (rounded to exchange precision)
+      // 5. ATOMICALLY CLAIM clientOid IN FIRESTORE BEFORE DISPATCHING TO EXCHANGE
+      const claim = await claimClientOidIdempotency(verifiedUser, {
+        clientOid,
+        runId: String(runId || "manual").slice(0, 80),
+        tokenId: String(tokenId || sanitizedSymbol).slice(0, 160),
+        symbol: sanitizedSymbol,
+        side: normalizedSide as "buy" | "sell",
+        orderUsd: totalOrderUsd,
+        status: "PENDING",
+        orderId: "",
+      });
+      if (!claim.claimed || claim.duplicate) {
+        return res.status(409).json({
+          success: false,
+          code: "DUPLICATE_CLIENT_OID",
+          error: `IDEMPOTENCY BLOCK: Order clientOid '${clientOid}' was already claimed in Firestore.`,
+        });
+      }
+
+      // 6. PREPARE STRICT SPOT ORDER PAYLOAD (rounded to exchange precision)
       const formattedSize = Number(orderSize.toFixed(quantityPrecision));
       const formattedPrice = Number((parsedPrice || orderPrice).toFixed(pricePrecision));
       const payload: Record<string, any> = {
@@ -3335,7 +3207,7 @@ app.post("/api/bitget/order", createRateLimiter(30, 60000), async (req, res) => 
         side: normalizedSide,
         orderType: normalizedOrderType,
         size: String(formattedSize),
-        clientOid
+        clientOid,
       };
 
       if (normalizedOrderType !== "market" && formattedPrice > 0) {
@@ -3348,22 +3220,22 @@ app.post("/api/bitget/order", createRateLimiter(30, 60000), async (req, res) => 
         payload.presetTakeProfitPrice = String(Number(parsedTp.toFixed(pricePrecision)));
       }
 
-      // 6. DISPATCH AUTHENTICATED SPOT ORDER
+      // 7. DISPATCH AUTHENTICATED SPOT ORDER
       const data = await executeBitgetRequest({
         method: "POST",
         path: "/api/v2/spot/trade/place-order",
         body: payload,
-        credentials: creds
+        credentials: creds,
       });
 
       if (data.code === "00000") {
-        // Update server risk tracker
         risk.totalOrdersToday += 1;
         risk.totalVolumeUsdToday += totalOrderUsd;
 
         return res.json({
           success: true,
           isRealAccount: true,
+          idempotencyPersisted: claim.persistedToFirestore,
           message: "Real Bitget Spot Order placed successfully.",
           order: {
             id: data.data?.orderId || `bg_ord_${Date.now()}`,
@@ -3379,8 +3251,8 @@ app.post("/api/bitget/order", createRateLimiter(30, 60000), async (req, res) => 
             takeProfitPrice: parsedTp,
             timestamp: Date.now(),
             filledAt: Date.now(),
-            triggerReason
-          }
+            triggerReason,
+          },
         });
       }
 
@@ -3389,18 +3261,38 @@ app.post("/api/bitget/order", createRateLimiter(30, 60000), async (req, res) => 
         success: false,
         code: data.code,
         error: classified.userFriendlyMessage,
-        hint: classified.remediation
+        hint: classified.remediation,
       });
     } catch (e: any) {
       console.error("Bitget Live Order API Error:", e);
       return res.status(500).json({
         success: false,
-        error: e.message || "Failed to execute order on Bitget exchange."
+        error: e.message || "Failed to execute order on Bitget exchange.",
       });
     }
   }
 
-  // Simulated Order Execution Receipt for Demo Mode
+  // Paper / Pre-Flight Order Receipt (when exchange API credentials are not configured)
+  if (verifiedUser) {
+    const claim = await claimClientOidIdempotency(verifiedUser, {
+      clientOid,
+      runId: String(runId || "paper").slice(0, 80),
+      tokenId: String(tokenId || sanitizedSymbol).slice(0, 160),
+      symbol: sanitizedSymbol,
+      side: normalizedSide as "buy" | "sell",
+      orderUsd: totalOrderUsd,
+      status: "EXECUTED",
+      orderId: `bg_ord_sim_${Date.now()}`,
+    });
+    if (!claim.claimed || claim.duplicate) {
+      return res.status(409).json({
+        success: false,
+        code: "DUPLICATE_CLIENT_OID",
+        error: `IDEMPOTENCY BLOCK: Order clientOid '${clientOid}' was already committed for this account.`,
+      });
+    }
+  }
+
   return res.json({
     success: true,
     isRealAccount: false,
@@ -3419,34 +3311,41 @@ app.post("/api/bitget/order", createRateLimiter(30, 60000), async (req, res) => 
       timestamp: Date.now(),
       filledAt: Date.now(),
       triggerReason,
-      txHashSimulated: `0xbg${Date.now().toString(16)}`
-    }
+    },
   });
 });
 
 // Bitget Order Cancellation Endpoint
-app.post("/api/bitget/cancel-order", async (req, res) => {
+app.post("/api/bitget/cancel-order", createRateLimiter(30, 60000), async (req, res) => {
   const { symbol, orderId, clientOid } = req.body || {};
 
   if (!symbol || (!orderId && !clientOid)) {
     return res.status(400).json({ success: false, error: "Missing required cancellation parameters (symbol, and orderId or clientOid)." });
   }
 
-  const creds = getBitgetCredentials(req.body);
+  const sessionTokenHeader = (req.headers["x-bitget-session-token"] as string) || "";
+  const creds = getBitgetCredentials(req.body, sessionTokenHeader);
+  if (creds.isConfigured) {
+    const verifiedUser = await authenticateExpressRequest(req);
+    if (!verifiedUser) {
+      return res.status(401).json({ success: false, code: "FIREBASE_AUTH_REQUIRED", error: "Firebase authentication required to cancel live Bitget orders." });
+    }
+  }
+
   if (!creds.isConfigured) {
-    return res.json({ success: true, isRealAccount: false, message: "Demo order marked cancelled." });
+    return res.json({ success: true, isRealAccount: false, message: "Paper order marked cancelled." });
   }
 
   try {
-    const payload: Record<string, any> = { symbol };
-    if (orderId) payload.orderId = orderId;
-    if (clientOid) payload.clientOid = clientOid;
+    const payload: Record<string, any> = { symbol: sanitizeSymbol(symbol) };
+    if (orderId) payload.orderId = String(orderId).slice(0, 64);
+    if (clientOid) payload.clientOid = sanitizeFirestoreDocId(clientOid);
 
     const data = await executeBitgetRequest({
       method: "POST",
       path: "/api/v2/spot/trade/cancel-order",
       body: payload,
-      credentials: creds
+      credentials: creds,
     });
 
     if (data.code === "00000") {
@@ -3459,88 +3358,78 @@ app.post("/api/bitget/cancel-order", async (req, res) => {
   }
 });
 
-// Telegram Alpha Stream & Webhook Connection Diagnostic Endpoint
-app.post("/api/telegram-webhook-ping", async (req, res) => {
+// Telegram Bot Server-Side Diagnostic Endpoint (Zero Arbitrary URL SSRF, Zero Random Latency)
+app.post("/api/telegram-webhook-ping", createRateLimiter(20, 60000), async (_req, res) => {
   const startTime = Date.now();
-  const { webhookUrl, simulatedError } = req.body || {};
+  const botToken = String(process.env.TELEGRAM_BOT_TOKEN || "").trim();
+  const chatIdConfigured = Boolean(String(process.env.TELEGRAM_CHAT_ID || "").trim());
 
-  const targetUrl = webhookUrl?.trim() || "https://api.telegram.org/bot-alpha-stream/getWebhookInfo";
-
-  if (simulatedError) {
-    return res.status(503).json({
+  if (!botToken || botToken.startsWith("MY_TELEGRAM")) {
+    return res.json({
       success: false,
-      status: "failed",
-      statusCode: 503,
-      latencyMs: 120,
-      webhookUrl: targetUrl,
+      configured: false,
+      chatIdConfigured,
+      status: "unconfigured",
+      statusCode: 200,
+      latencyMs: Date.now() - startTime,
       lastChecked: Date.now(),
-      error: "CONNECTION_REFUSED: Webhook endpoint timed out after 4000ms. Check bot token or webhook SSL certificate.",
-      message: "Webhook ping failed: Target host unreachable or rejected handshake."
+      message: "TELEGRAM_BOT_TOKEN is not configured on the server. Grounded UI alerts still log locally and to Firestore.",
     });
   }
 
   try {
-    let latencyMs = 38;
-    let httpStatus = 200;
-    let hasCustomPing = false;
+    const [meRes, hookRes] = await Promise.all([
+      fetch(`https://api.telegram.org/bot${encodeURIComponent(botToken)}/getMe`, {
+        signal: AbortSignal.timeout(4500),
+      }),
+      fetch(`https://api.telegram.org/bot${encodeURIComponent(botToken)}/getWebhookInfo`, {
+        signal: AbortSignal.timeout(4500),
+      }),
+    ]);
 
-    // If user provided an external HTTP(S) URL, perform real fetch ping
-    if (webhookUrl && (webhookUrl.startsWith("http://") || webhookUrl.startsWith("https://"))) {
-      try {
-        hasCustomPing = true;
-        const controller = new AbortController();
-        const timeoutId = setTimeout(() => controller.abort(), 3500);
-        const pingRes = await fetch(webhookUrl, {
-          method: "GET",
-          signal: controller.signal,
-          headers: { "User-Agent": "GoldenGermHunter-WebhookPing/3.0" }
-        });
-        clearTimeout(timeoutId);
-        httpStatus = pingRes.status;
-        latencyMs = Date.now() - startTime;
-      } catch (err: any) {
-        // If external URL failed to respond
-        return res.json({
-          success: false,
-          status: "failed",
-          statusCode: 504,
-          latencyMs: Date.now() - startTime,
-          webhookUrl: targetUrl,
-          lastChecked: Date.now(),
-          error: err.name === "AbortError" ? "ETIMEDOUT: Connection exceeded 3.5s timeout" : err.message,
-          message: `Webhook ping to ${targetUrl} failed: ${err.message}`
-        });
-      }
-    } else {
-      // Deterministic realistic latency for default high-frequency Telegram Alpha node
-      latencyMs = Math.floor(25 + Math.random() * 20);
+    const latencyMs = Date.now() - startTime;
+    const meJson = meRes.ok ? await meRes.json() : null;
+    const hookJson = hookRes.ok ? await hookRes.json() : null;
+
+    if (!meRes.ok || !meJson?.ok) {
+      return res.status(502).json({
+        success: false,
+        configured: true,
+        chatIdConfigured,
+        status: "failed",
+        statusCode: meRes.status,
+        latencyMs,
+        lastChecked: Date.now(),
+        error: meJson?.description || `Telegram Bot API returned HTTP ${meRes.status}`,
+        message: "Telegram Bot API rejected credentials or was unreachable.",
+      });
     }
 
     return res.json({
       success: true,
+      configured: true,
+      chatIdConfigured,
       status: "connected",
-      statusCode: httpStatus,
+      statusCode: meRes.status,
       latencyMs,
-      webhookUrl: targetUrl,
       lastChecked: Date.now(),
-      channelsCount: 6,
-      channelsSynced: ["@crypto_signalradar", "@CoingraphNews", "@Bitget_Wallet_Announcement", "@smpl_app", "@blumtrading", "@just"],
-      sslVerified: targetUrl.startsWith("https://"),
-      pendingUpdates: 0,
-      maxConnections: 40,
-      streamHealth: "OPTIMAL (0% packet drop)",
-      message: `Webhook operational. Active polling verified for 6 vetted alpha feeds (${latencyMs}ms RTT).`
+      botUsername: meJson.result?.username || null,
+      sslVerified: true,
+      pendingUpdates: hookJson?.result?.pending_update_count ?? 0,
+      hasCustomWebhook: Boolean(hookJson?.result?.url),
+      message: `Telegram Bot @${meJson.result?.username || "bot"} verified (${latencyMs}ms RTT). ${chatIdConfigured ? "TELEGRAM_CHAT_ID configured." : "Set TELEGRAM_CHAT_ID to enable push dispatch."}`,
     });
   } catch (err: any) {
-    return res.status(500).json({
+    return res.status(502).json({
       success: false,
+      configured: true,
+      chatIdConfigured,
       status: "failed",
-      statusCode: 500,
+      statusCode: 502,
       latencyMs: Date.now() - startTime,
-      webhookUrl: targetUrl,
       lastChecked: Date.now(),
-      error: err.message || "Unknown webhook connection error",
-      message: "Failed to ping Telegram webhook."
+      error: err.message || "Failed to reach Telegram Bot API",
+      message: "Failed to verify Telegram Bot API connectivity.",
     });
   }
 });
@@ -4202,47 +4091,35 @@ const serverReviewQueue: Array<{
   resolved_at?: string | null;
   created_at: string;
   updated_at: string;
-}> = [
-  {
-    id: "srv-rq-01",
-    token_address: "0x1c3d18e8b3ec4846462ec54972e259e8f495bf48",
-    chain: "Base",
-    symbol: "VIRTUAL",
-    token_name: "Virtual Protocol",
-    reason: "price_discrepancy",
-    status: "approved",
-    reviewer_name: "Chief Auditor",
-    discrepancy_details: {
-      primarySource: "DexScreener RPC",
-      secondarySource: "CoinGecko Aggregate",
-      deviationPct: 5.9,
-      description: "Arbitrage spread between Uniswap v3 and CEX spot listings"
-    },
-    notes: "Verified high on-chain liquidity on Aerodrome. Approved for radar display.",
-    resolved_at: new Date(Date.now() - 3600000 * 20).toISOString(),
-    created_at: new Date(Date.now() - 3600000 * 24).toISOString(),
-    updated_at: new Date(Date.now() - 3600000 * 20).toISOString()
-  }
-];
+}> = [];
 
 app.get("/api/review-queue", (_req, res) => {
   return res.json({ success: true, count: serverReviewQueue.length, queue: serverReviewQueue });
 });
 
-app.post("/api/review-queue/:id/decision", (req, res) => {
+app.post("/api/review-queue/:id/decision", createRateLimiter(20, 60000), async (req, res) => {
+  const user = await authenticateExpressRequest(req);
+  if (!user || !user.isAdmin) {
+    return res.status(403).json({
+      success: false,
+      code: "ADMIN_AUTH_REQUIRED",
+      error: "Verified administrator Firebase token required to resolve review queue items.",
+    });
+  }
+
   const { id } = req.params;
-  const { status, reviewer_name, notes } = req.body;
+  const { status, reviewer_name, notes } = req.body || {};
 
   if (!["approved", "rejected"].includes(status)) {
     return res.status(400).json({ success: false, error: "Invalid status: must be 'approved' or 'rejected'" });
   }
 
-  const index = serverReviewQueue.findIndex(x => x.id === id);
+  const index = serverReviewQueue.findIndex((x) => x.id === id);
   const now = new Date().toISOString();
   if (index !== -1) {
     serverReviewQueue[index].status = status;
-    serverReviewQueue[index].reviewer_name = reviewer_name || "Admin Auditor";
-    serverReviewQueue[index].notes = notes || "";
+    serverReviewQueue[index].reviewer_name = String(reviewer_name || user.email || "Admin Auditor").slice(0, 80);
+    serverReviewQueue[index].notes = String(notes || "").slice(0, 500);
     serverReviewQueue[index].resolved_at = now;
     serverReviewQueue[index].updated_at = now;
     return res.json({ success: true, item: serverReviewQueue[index] });
@@ -4414,6 +4291,23 @@ app.post("/api/alerts/telegram/dispatch", createRateLimiter(15, 60_000), async (
       success: false,
       error: "Invalid alert dispatch payload.",
     });
+  }
+
+  // Require verified Firebase user when dispatching live Telegram Bot alerts
+  const telegramConfigured = Boolean(
+    process.env.TELEGRAM_BOT_TOKEN &&
+      process.env.TELEGRAM_CHAT_ID &&
+      !process.env.TELEGRAM_BOT_TOKEN.startsWith("MY_TELEGRAM")
+  );
+  if (telegramConfigured && (parsed.data.channel || "TELEGRAM") === "TELEGRAM") {
+    const user = await authenticateExpressRequest(req);
+    if (!user) {
+      return res.status(401).json({
+        success: false,
+        code: "FIREBASE_AUTH_REQUIRED",
+        error: "Sign in with Google/Firebase to broadcast live Telegram Bot alerts.",
+      });
+    }
   }
 
   try {

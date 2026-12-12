@@ -1,18 +1,6 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { 
-  Terminal, 
-  Zap, 
-  Play, 
-  Check, 
-  ShieldCheck, 
-  Sliders, 
-  Radio,
-  Cpu,
-  RefreshCw,
-  Sparkles
-} from 'lucide-react';
+import { Terminal, Radio, Cpu } from 'lucide-react';
 import { BitgetExecutionLog } from '../types/bitget';
-import { bitgetService } from '../utils/bitgetService';
 
 interface TypewriterExecutionLogProps {
   logs: BitgetExecutionLog[];
@@ -118,7 +106,6 @@ export const TypewriterExecutionLogStream: React.FC<TypewriterExecutionLogProps>
   autoScroll = true
 }) => {
   const [speedMode, setSpeedMode] = useState<'fast' | 'standard' | 'instant'>('fast');
-  const [isSimulating, setIsSimulating] = useState(false);
   const containerRef = useRef<HTMLDivElement>(null);
 
   // Auto-scroll to bottom when new logs are added
@@ -131,53 +118,6 @@ export const TypewriterExecutionLogStream: React.FC<TypewriterExecutionLogProps>
   const speedMs = speedMode === 'fast' ? 10 : speedMode === 'standard' ? 22 : 0;
   const skipAnimation = speedMode === 'instant';
 
-  // Interactive Live Sniper Stream Simulator
-  const handleSimulateTradeExecution = () => {
-    if (isSimulating) return;
-    setIsSimulating(true);
-
-    const gems = [
-      { ticker: 'VIRTUAL', price: 1.42, chain: 'Base', score: 96 },
-      { ticker: 'DEGEN', price: 0.0084, chain: 'Base', score: 92 },
-      { ticker: 'PRIME', price: 8.20, chain: 'Ethereum', score: 94 },
-      { ticker: 'AERO', price: 1.18, chain: 'Base', score: 91 }
-    ];
-    const target = gems[Math.floor(Math.random() * gems.length)];
-    const nonce = `HMAC_ORD_${Math.random().toString(36).slice(2, 8).toUpperCase()}`;
-
-    // Step 1: Pre-Execution Nonce & Clock Sync
-    bitgetService.addLog({
-      level: 'security',
-      message: `[BITGET ANTI-REPLAY] Nonce generated: ISO_TIMESTAMP_${Date.now()} | Clock drift: 8ms (< 5000ms limit). Principles enforced: READ + TRADE ONLY.`,
-      hmacSignatureTruncated: 'NONCE_SYNC_OK'
-    });
-
-    // Step 2: Oracle Slippage & Anti-Sandwich Guard
-    setTimeout(() => {
-      bitgetService.addLog({
-        level: 'info',
-        message: `[ORACLE CHECK] $${target.ticker} on-chain DEX price verified against Bitget Spot ($${target.price}). Slippage deviation: +0.24% (< 1.5% guard).`,
-        symbol: `${target.ticker}USDT`
-      });
-    }, 600);
-
-    // Step 3: Order Execution & Bracket Arming
-    setTimeout(() => {
-      const sl = Number((target.price * 0.85).toFixed(target.price < 0.01 ? 6 : 2));
-      const tp1 = Number((target.price * 2.0).toFixed(target.price < 0.01 ? 6 : 2));
-      const tp2 = Number((target.price * 5.0).toFixed(target.price < 0.01 ? 6 : 2));
-      const size = Math.round(500 / target.price);
-
-      bitgetService.addLog({
-        level: 'success',
-        message: `[BITGET SPOT SNIPE] EXECUTED: BUY ${size.toLocaleString()} $${target.ticker} @ $${target.price} ($500.00 USDT). Auto-Brackets Attached: SL @ $${sl} (-15%) | TP1 @ $${tp1} (+100%) | TP2 @ $${tp2} (+400%).`,
-        symbol: `${target.ticker}USDT`,
-        hmacSignatureTruncated: nonce
-      });
-      setIsSimulating(false);
-    }, 1300);
-  };
-
   return (
     <div className="bg-[#101010] border border-[#333] space-y-3 font-mono text-xs shadow-xl">
       {/* Stream Control Bar */}
@@ -185,23 +125,21 @@ export const TypewriterExecutionLogStream: React.FC<TypewriterExecutionLogProps>
         <div className="flex items-center space-x-2">
           <Terminal className="w-4 h-4 text-[#00FF41]" />
           <span className="font-bold text-white uppercase text-xs tracking-wider flex items-center gap-1.5">
-            Institutional Bitget Execution Stream
-            <span className="w-2 h-2 rounded-full bg-[#00FF41] animate-ping ml-1" />
+            Bitget V2 Execution Audit Stream
           </span>
           <span className="text-[10px] text-gray-500 hidden sm:inline">
-            ({logs.length} events logged)
+            ({logs.length} verified events)
           </span>
         </div>
 
-        {/* Speed Controls & Live Trigger */}
+        {/* Speed Controls */}
         <div className="flex items-center space-x-2">
-          {/* Speed Toggle */}
           <div className="flex items-center bg-black border border-[#333] p-0.5 text-[10px]">
             <button
               type="button"
               id="btn-log-speed-fast"
               onClick={() => setSpeedMode('fast')}
-              className={`px-2 py-0.5 transition-colors ${
+              className={`px-2 py-0.5 transition-colors cursor-pointer ${
                 speedMode === 'fast' ? 'bg-[#00FF41] text-black font-bold' : 'text-gray-400 hover:text-white'
               }`}
               title="Fast typewriter speed (10ms/char)"
@@ -212,7 +150,7 @@ export const TypewriterExecutionLogStream: React.FC<TypewriterExecutionLogProps>
               type="button"
               id="btn-log-speed-standard"
               onClick={() => setSpeedMode('standard')}
-              className={`px-2 py-0.5 transition-colors ${
+              className={`px-2 py-0.5 transition-colors cursor-pointer ${
                 speedMode === 'standard' ? 'bg-[#00FF41] text-black font-bold' : 'text-gray-400 hover:text-white'
               }`}
               title="Standard typewriter speed (22ms/char)"
@@ -223,7 +161,7 @@ export const TypewriterExecutionLogStream: React.FC<TypewriterExecutionLogProps>
               type="button"
               id="btn-log-speed-instant"
               onClick={() => setSpeedMode('instant')}
-              className={`px-2 py-0.5 transition-colors ${
+              className={`px-2 py-0.5 transition-colors cursor-pointer ${
                 speedMode === 'instant' ? 'bg-[#00FF41] text-black font-bold' : 'text-gray-400 hover:text-white'
               }`}
               title="Disable typewriter animation"
@@ -231,19 +169,6 @@ export const TypewriterExecutionLogStream: React.FC<TypewriterExecutionLogProps>
               INSTANT
             </button>
           </div>
-
-          {/* Simulate Live Snipe Stream Button */}
-          <button
-            type="button"
-            id="btn-simulate-live-snipe-stream"
-            onClick={handleSimulateTradeExecution}
-            disabled={isSimulating}
-            className="px-2.5 py-1 bg-[#00FF41]/20 hover:bg-[#00FF41]/30 text-[#00FF41] border border-[#00FF41]/60 text-[10px] font-bold flex items-center space-x-1 transition-all disabled:opacity-50"
-            title="Simulate live multi-step trade execution with typewriter telemetry"
-          >
-            <Zap className={`w-3 h-3 fill-[#00FF41] ${isSimulating ? 'animate-bounce' : ''}`} />
-            <span>{isSimulating ? 'TRANSMITTING...' : 'TEST LIVE TELEMETRY'}</span>
-          </button>
         </div>
       </div>
 

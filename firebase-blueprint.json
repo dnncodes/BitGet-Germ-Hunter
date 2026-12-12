@@ -179,6 +179,42 @@
         "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": ["alertId", "dedupKey", "runId", "tokenId", "symbol", "tier", "channel", "payloadHash", "deliveryStatus", "createdAt"]
+    },
+    "UserRiskControlState": {
+      "title": "UserRiskControlState",
+      "description": "Per-user server-enforced Kill Switch and daily realized + unrealized drawdown circuit breaker state.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "killSwitchEngaged": { "type": "boolean" },
+        "killSwitchReason": { "type": "string" },
+        "dailyDateUtc": { "type": "string" },
+        "equityBaselineUsd": { "type": "number" },
+        "dailyRealizedPnlUsd": { "type": "number" },
+        "dailyUnrealizedPnlUsd": { "type": "number" },
+        "maxDailyDrawdownPct": { "type": "number" },
+        "circuitBreakerTripped": { "type": "boolean" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "killSwitchEngaged", "dailyDateUtc", "equityBaselineUsd", "dailyRealizedPnlUsd", "dailyUnrealizedPnlUsd", "maxDailyDrawdownPct", "circuitBreakerTripped", "updatedAt"]
+    },
+    "OrderIdempotencyRecord": {
+      "title": "OrderIdempotencyRecord",
+      "description": "Immutable per-user clientOid idempotency lock preventing duplicate Bitget order execution.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "clientOid": { "type": "string" },
+        "runId": { "type": "string" },
+        "tokenId": { "type": "string" },
+        "symbol": { "type": "string" },
+        "side": { "type": "string", "enum": ["buy", "sell"] },
+        "orderUsd": { "type": "number" },
+        "status": { "type": "string", "enum": ["PENDING", "EXECUTED", "FAILED"] },
+        "orderId": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "clientOid", "symbol", "side", "orderUsd", "status", "orderId", "createdAt"]
     }
   },
   "firestore": {
@@ -194,17 +230,25 @@
       "schema": { "$ref": "#/entities/TradePnlRecord" },
       "description": "User-scoped Bitget trade & realized PnL records."
     },
+    "/users/{userId}/risk_controls/{controlId}": {
+      "schema": { "$ref": "#/entities/UserRiskControlState" },
+      "description": "Per-user persisted Kill Switch & daily realized+unrealized drawdown circuit breaker state."
+    },
+    "/users/{userId}/idempotency/{clientOid}": {
+      "schema": { "$ref": "#/entities/OrderIdempotencyRecord" },
+      "description": "Immutable per-user clientOid order idempotency records preventing duplicate execution."
+    },
     "/review_queue/{reviewId}": {
       "schema": { "$ref": "#/entities/ReviewQueueItem" },
       "description": "Token discrepancy quarantine & admin review queue."
     },
     "/scan_runs/{runId}": {
       "schema": { "$ref": "#/entities/ScanRun" },
-      "description": "Canonical live scan runs with source health and TTL expiry (public read, admin-only write)."
+      "description": "Canonical live scan runs with source health and TTL expiry (authenticated read, admin-only write)."
     },
     "/germ_snapshots/{snapshotId}": {
       "schema": { "$ref": "#/entities/GermSnapshot" },
-      "description": "TTL-governed quantitative token snapshots keyed by runId_tokenId (public read, admin-only write)."
+      "description": "TTL-governed quantitative token snapshots keyed by runId_tokenId (authenticated read, admin-only write)."
     },
     "/alert_deliveries/{alertId}": {
       "schema": { "$ref": "#/entities/AlertDelivery" },

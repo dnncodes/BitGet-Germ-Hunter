@@ -30,9 +30,11 @@ import {
 import { useFirebase } from './contexts/FirebaseContext';
 import {
   fetchLatestScanRunFromFirestore,
+  getFirebaseIdToken,
   persistAlertDeliveryToFirestore,
   persistScanRunAndSnapshotsToFirestore,
 } from './firebase';
+import { killSwitch } from './utils/killSwitch';
 import {
   AlertDelivery,
   DEFAULT_SCAN_CONFIG,
@@ -241,6 +243,11 @@ export default function App() {
     };
   }, [applyLiveScanPayload, user]);
 
+  // Sync per-user server Kill Switch & drawdown state on auth change
+  useEffect(() => {
+    killSwitch.syncFromServer().catch(() => {});
+  }, [user]);
+
   // Sync canonical live runs and snapshots to Firestore when signed in as verified admin
   useEffect(() => {
     if (!isAdmin || !scanRun || scanRun.status === 'FAILED' || snapshots.length === 0) return;
@@ -362,9 +369,14 @@ export default function App() {
   };
 
   const handleDispatchTelegram = async (snapshot: GermSnapshot): Promise<AlertDelivery | null> => {
+    const idToken = await getFirebaseIdToken();
+    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+    if (idToken) {
+      headers.Authorization = `Bearer ${idToken}`;
+    }
     const res = await fetch('/api/alerts/telegram/dispatch', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers,
       body: JSON.stringify({
         snapshotId: snapshot.id,
         tier: snapshot.rank === 1 ? 'RANK_1' : 'TOP_3',
@@ -460,6 +472,8 @@ export default function App() {
         isScanning={isScanning}
         totalGems={statusCounts.QUALIFIED}
         scanConfig={scanConfig}
+        snapshots={snapshots}
+        scanRun={scanRun}
         onOpenOnboarding={() => setShowOnboardingWizard(true)}
         onOpenMonetization={() => setShowMonetizationModal(true)}
         onOpenReviewQueue={() => setShowReviewQueueModal(true)}
@@ -799,7 +813,16 @@ export default function App() {
         {activeTab === 'whale_watch' && <WhaleWatchHub gems={gems} />}
 
         {/* Tab 2: Telegram Alpha Feeds */}
-        {activeTab === 'telegram' && <TelegramAlphaRadar />}
+        {activeTab === 'telegram' && (
+          <TelegramAlphaRadar
+            alertDeliveries={alertDeliveries}
+            snapshots={snapshots}
+            onOpenTelegramSummary={(snap) => {
+              setSelectedSnapshotForTelegram(snap);
+              setActiveTab('radar');
+            }}
+          />
+        )}
 
         {/* Tab 3: Custom Token Sleuth */}
         {activeTab === 'sleuth' && <CustomTokenSleuth />}
@@ -824,19 +847,27 @@ export default function App() {
         )}
 
         {/* Tab 4: Risk & Portfolio Allocation */}
-        {activeTab === 'portfolio' && <PortfolioCalculator />}
+        {activeTab === 'portfolio' && (
+          <PortfolioCalculator snapshots={snapshots} scanConfig={scanConfig} />
+        )}
 
         {/* Tab 5: Elimination Log */}
-        {activeTab === 'eliminations' && <EliminationLog />}
+        {activeTab === 'eliminations' && (
+          <EliminationLog snapshots={snapshots} scanConfig={scanConfig} scanRun={scanRun} />
+        )}
 
         {/* Tab 6: Architecture Blueprint & Python Stack */}
         {activeTab === 'architecture' && <ArchitectureBlueprint />}
 
         {/* Tab 7: QA Auditor v1.0 Anti-Hallucination & Data Integrity Engine */}
-        {activeTab === 'auditor' && <GoldenGermAuditor />}
+        {activeTab === 'auditor' && (
+          <GoldenGermAuditor snapshots={snapshots} scanConfig={scanConfig} />
+        )}
 
         {/* Tab 8: Outcome & Post-Mortem History Tracker */}
-        {activeTab === 'history' && <OutcomeHistoryTracker />}
+        {activeTab === 'history' && (
+          <OutcomeHistoryTracker snapshots={snapshots} scanRun={scanRun} />
+        )}
 
       </main>
 
@@ -846,7 +877,7 @@ export default function App() {
       {/* Footer & Risk Warning */}
       <footer className="mt-8 border-t border-[#333] bg-[#0A0A0A] py-3 text-[9px] font-mono text-gray-500">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 flex flex-col sm:flex-row items-center justify-between gap-2">
-          <div>CITE: COINGECKO, DUNE, ARKHAM, NANSEN, TOKENUNLOCKS INTELLIGENCE ENGINE</div>
+          <div>LIVE FEEDS: DEXSCREENER · GOPLUS SECURITY · FINNHUB · BITGET V2 · COINGECKO · DEFILLAMA · FIREBASE</div>
           <div className="text-red-400 font-semibold">NOTICE: THIS IS NOT FINANCIAL ADVICE. DYOR. HIGH RISK ASSETS.</div>
         </div>
       </footer>

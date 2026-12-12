@@ -11,8 +11,16 @@ service cloud.firestore {
       return request.auth != null;
     }
 
+    function hasVerifiedEmail() {
+      return isAuthenticated() && request.auth.token.email_verified == true;
+    }
+
     function isOwner(userId) {
       return isAuthenticated() && request.auth.uid == userId;
+    }
+
+    function isVerifiedOwner(userId) {
+      return isOwner(userId) && hasVerifiedEmail();
     }
 
     function isAdmin() {
@@ -29,9 +37,7 @@ service cloud.firestore {
       return id is string &&
         id.size() >= 1 &&
         id.size() <= 128 &&
-        !id.matches('.*[/\\.].*') &&
-        id != '.' &&
-        id != '..';
+        id.matches('^[a-zA-Z0-9_-]+$');
     }
 
     function isNonEmptyString(val, maxLen) {
@@ -143,6 +149,55 @@ service cloud.firestore {
         data.createdAt is timestamp;
     }
 
+    function isValidRiskControlState(data, userId) {
+      let requiredFields = [
+        'userId', 'killSwitchEngaged', 'dailyDateUtc', 'equityBaselineUsd',
+        'dailyRealizedPnlUsd', 'dailyUnrealizedPnlUsd', 'maxDailyDrawdownPct',
+        'circuitBreakerTripped', 'updatedAt'
+      ];
+      let allowedFields = [
+        'userId', 'killSwitchEngaged', 'killSwitchReason', 'dailyDateUtc',
+        'equityBaselineUsd', 'dailyRealizedPnlUsd', 'dailyUnrealizedPnlUsd',
+        'maxDailyDrawdownPct', 'circuitBreakerTripped', 'updatedAt'
+      ];
+
+      return data.keys().hasAll(requiredFields) &&
+        data.keys().hasOnly(allowedFields) &&
+        data.userId == userId &&
+        data.killSwitchEngaged is bool &&
+        (!('killSwitchReason' in data) || isBoundedString(data.killSwitchReason, 300)) &&
+        isNonEmptyString(data.dailyDateUtc, 16) &&
+        data.equityBaselineUsd is number && data.equityBaselineUsd >= 0 && data.equityBaselineUsd <= 100000000 &&
+        data.dailyRealizedPnlUsd is number && data.dailyRealizedPnlUsd >= -100000000 && data.dailyRealizedPnlUsd <= 100000000 &&
+        data.dailyUnrealizedPnlUsd is number && data.dailyUnrealizedPnlUsd >= -100000000 && data.dailyUnrealizedPnlUsd <= 100000000 &&
+        data.maxDailyDrawdownPct is number && data.maxDailyDrawdownPct >= 0.5 && data.maxDailyDrawdownPct <= 50 &&
+        data.circuitBreakerTripped is bool &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidIdempotencyRecord(data, userId, clientOid) {
+      let requiredFields = [
+        'userId', 'clientOid', 'symbol', 'side', 'orderUsd', 'status', 'orderId', 'createdAt'
+      ];
+      let allowedFields = [
+        'userId', 'clientOid', 'runId', 'tokenId', 'symbol', 'side',
+        'orderUsd', 'status', 'orderId', 'createdAt'
+      ];
+
+      return data.keys().hasAll(requiredFields) &&
+        data.keys().hasOnly(allowedFields) &&
+        data.userId == userId &&
+        data.clientOid == clientOid &&
+        (!('runId' in data) || isBoundedString(data.runId, 80)) &&
+        (!('tokenId' in data) || isBoundedString(data.tokenId, 160)) &&
+        isNonEmptyString(data.symbol, 32) &&
+        data.side in ['buy', 'sell'] &&
+        data.orderUsd is number && data.orderUsd > 0 && data.orderUsd <= 100000 &&
+        data.status in ['PENDING', 'EXECUTED', 'FAILED'] &&
+        isBoundedString(data.orderId, 80) &&
+        data.createdAt is timestamp;
+    }
+
     function isValidReviewQueueItem(data) {
       let requiredFields = [
         'tokenAddress', 'chain', 'symbol', 'tokenName', 'reason',
@@ -187,7 +242,7 @@ service cloud.firestore {
       ];
       let allowedFields = [
         'runId', 'startedAt', 'completedAt', 'expiresAt', 'status', 'trigger',
-        'config', 'sourceHealth', 'universeCount', 'qualifiedCount', 'watchCount',
+        'config', 'sourceHealth', 'macroRegime', 'universeCount', 'qualifiedCount', 'watchCount',
         'conflictedCount', 'disqualifiedCount', 'topSymbol', 'errorMessage', 'createdAt'
       ];
 
@@ -208,6 +263,7 @@ service cloud.firestore {
         (!('errorMessage' in data) || data.errorMessage == null || isBoundedString(data.errorMessage, 1000)) &&
         (!('config' in data) || data.config is map) &&
         (!('sourceHealth' in data) || data.sourceHealth is map) &&
+        (!('macroRegime' in data) || data.macroRegime == null || data.macroRegime is map) &&
         data.createdAt is timestamp;
     }
 
@@ -223,7 +279,7 @@ service cloud.firestore {
         'fetchedAt', 'expiresAt', 'priceUsd', 'secondaryPriceUsd', 'sourceDivergencePct',
         'priceChange1hPct', 'priceChange24hPct', 'priceChange7dPct',
         'volume24hUsd', 'liquidityUsd', 'marketCapUsd', 'fdvUsd',
-        'holderConcentrationPct', 'unlockRiskScore', 'securityRiskScore',
+        'holderConcentrationPct', 'unlockRiskScore', 'securityRiskScore', 'securityAuditStatus',
         'quantScore', 'quantBreakdown', 'qualScore', 'compositeScore', 'rank',
         'status', 'disqualificationReasons', 'antiFloodFlags',
         'tradePlan', 'groundedNarrative', 'provenance', 'verifiedExchangeListings', 'createdAt'
@@ -243,6 +299,7 @@ service cloud.firestore {
         data.priceUsd is number && data.priceUsd >= 0 &&
         data.liquidityUsd is number && data.liquidityUsd >= 0 &&
         data.marketCapUsd is number && data.marketCapUsd >= 0 &&
+        (!('securityAuditStatus' in data) || data.securityAuditStatus in ['VERIFIED', 'UNVERIFIED', 'FAILED']) &&
         data.quantScore is number && data.quantScore >= 0 && data.quantScore <= 100 &&
         data.qualScore is number && data.qualScore >= 0 && data.qualScore <= 100 &&
         data.compositeScore is number && data.compositeScore >= 0 && data.compositeScore <= 100 &&
@@ -301,14 +358,14 @@ service cloud.firestore {
       allow get: if isOwner(userId) || isAdmin();
       allow list: if isAdmin();
 
-      allow create: if isOwner(userId) &&
+      allow create: if isVerifiedOwner(userId) &&
         isValidId(userId) &&
         isValidUserProfile(request.resource.data, userId) &&
         request.resource.data.tier == 'FREE' &&
         request.resource.data.createdAt == request.time &&
         request.resource.data.updatedAt == request.time;
 
-      allow update: if (isOwner(userId) || isAdmin()) &&
+      allow update: if (isVerifiedOwner(userId) || isAdmin()) &&
         isValidUserProfile(request.resource.data, userId) &&
         request.resource.data.uid == resource.data.uid &&
         request.resource.data.createdAt == resource.data.createdAt &&
@@ -320,49 +377,73 @@ service cloud.firestore {
       match /watchlists/{watchlistId} {
         allow read: if isOwner(userId) || isAdmin();
 
-        allow create: if isOwner(userId) &&
+        allow create: if isVerifiedOwner(userId) &&
           isValidId(watchlistId) &&
           isValidWatchlistItem(request.resource.data, userId) &&
           request.resource.data.createdAt == request.time &&
           request.resource.data.updatedAt == request.time;
 
-        allow update: if isOwner(userId) &&
+        allow update: if isVerifiedOwner(userId) &&
           isValidWatchlistItem(request.resource.data, userId) &&
           request.resource.data.userId == resource.data.userId &&
           request.resource.data.createdAt == resource.data.createdAt &&
           request.resource.data.updatedAt == request.time;
 
-        allow delete: if isOwner(userId) || isAdmin();
+        allow delete: if isVerifiedOwner(userId) || isAdmin();
       }
 
       match /trades/{tradeId} {
         allow read: if isOwner(userId) || isAdmin();
 
-        allow create: if isOwner(userId) &&
+        allow create: if isVerifiedOwner(userId) &&
           isValidId(tradeId) &&
           isValidTradeRecord(request.resource.data, userId) &&
           request.resource.data.createdAt == request.time;
 
-        allow update: if isOwner(userId) &&
+        allow update: if isVerifiedOwner(userId) &&
           isValidTradeRecord(request.resource.data, userId) &&
-          request.resource.data.userId == resource.data.userId &&
-          request.resource.data.orderId == resource.data.orderId &&
-          request.resource.data.clientOid == resource.data.clientOid &&
-          request.resource.data.symbol == resource.data.symbol &&
-          request.resource.data.side == resource.data.side &&
-          request.resource.data.price == resource.data.price &&
-          request.resource.data.size == resource.data.size &&
-          request.resource.data.totalUsd == resource.data.totalUsd &&
-          request.resource.data.createdAt == resource.data.createdAt;
+          request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+            'status', 'feesUsd', 'stopLossPrice', 'takeProfitPrice', 'realizedPnlUsd'
+          ]);
 
         allow delete: if isAdmin();
+      }
+
+      match /risk_controls/{controlId} {
+        allow read: if isOwner(userId) || isAdmin();
+
+        allow create: if isVerifiedOwner(userId) &&
+          controlId == 'state' &&
+          isValidRiskControlState(request.resource.data, userId);
+
+        allow update: if isVerifiedOwner(userId) &&
+          controlId == 'state' &&
+          isValidRiskControlState(request.resource.data, userId) &&
+          request.resource.data.userId == resource.data.userId &&
+          request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+            'killSwitchEngaged', 'killSwitchReason', 'dailyDateUtc',
+            'equityBaselineUsd', 'dailyRealizedPnlUsd', 'dailyUnrealizedPnlUsd',
+            'maxDailyDrawdownPct', 'circuitBreakerTripped', 'updatedAt'
+          ]);
+
+        allow delete: if false;
+      }
+
+      match /idempotency/{clientOid} {
+        allow read: if isOwner(userId) || isAdmin();
+
+        allow create: if isVerifiedOwner(userId) &&
+          isValidId(clientOid) &&
+          isValidIdempotencyRecord(request.resource.data, userId, clientOid);
+
+        allow update, delete: if false;
       }
     }
 
     match /review_queue/{reviewId} {
       allow read: if isAuthenticated();
 
-      allow create: if isAuthenticated() &&
+      allow create: if hasVerifiedEmail() &&
         isValidId(reviewId) &&
         isValidReviewQueueItem(request.resource.data) &&
         request.resource.data.submittedBy == request.auth.uid &&
@@ -374,7 +455,10 @@ service cloud.firestore {
         isValidReviewQueueItem(request.resource.data) &&
         request.resource.data.submittedBy == resource.data.submittedBy &&
         request.resource.data.createdAt == resource.data.createdAt &&
-        request.resource.data.updatedAt == request.time;
+        request.resource.data.updatedAt == request.time &&
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+          'status', 'reviewerUid', 'reviewerName', 'notes', 'updatedAt'
+        ]);
 
       allow delete: if isAdmin();
     }

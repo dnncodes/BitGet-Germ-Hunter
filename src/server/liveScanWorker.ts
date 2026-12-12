@@ -31,10 +31,14 @@ import {
   fetchLiveHourlyCandlesWaterfall,
   fetchMacroRegimeSnapshot,
 } from './finnhubService';
+import {
+  fetchGoPlusTokenSecurityBatch,
+  GoPlusAuditResult,
+} from './goPlusService';
 
-const CHAIN_MAP: Record<string, { label: string; goplusId?: string; cgPlatform?: string }> = {
+const CHAIN_MAP: Record<string, { label: string; goplusId: string; cgPlatform?: string }> = {
   base: { label: 'Base', goplusId: '8453', cgPlatform: 'base' },
-  solana: { label: 'Solana', cgPlatform: 'solana' },
+  solana: { label: 'Solana', goplusId: 'solana', cgPlatform: 'solana' },
   arbitrum: { label: 'Arbitrum', goplusId: '42161', cgPlatform: 'arbitrum-one' },
   ethereum: { label: 'Ethereum', goplusId: '1', cgPlatform: 'ethereum' },
 };
@@ -373,88 +377,68 @@ async function hydrateCandidates(
     message: `${bestPairByToken.size} live token pairs hydrated`,
   };
 
-  // Run GoPlus security check in batches per EVM chain for top liquid pairs (up to 15 per chain)
-  const goPlusRiskMap = new Map<
-    string,
-    {
-      isHoneypot: boolean;
-      buyTaxPct: number | null;
-      sellTaxPct: number | null;
-      holderConcentrationPct: number | null;
-      securityRiskScore: number;
-      httpStatus: number;
-    }
-  >();
+  // Run authenticated GoPlus Security audit on viable sub-ceiling & liquid candidates
+  // (Tokens already outside price/liquidity/mcap bounds stay fail-closed UNVERIFIED so GoPlus quota is reserved for real sniper candidates)
+  const goPlusRiskMap = new Map<string, GoPlusAuditResult>();
+  const addrsByChain = new Map<string, string[]>();
 
-  const evmByGoplusChain = new Map<string, string[]>();
-  for (const [tokenId, { pair }] of bestPairByToken.entries()) {
+  for (const [, { pair }] of bestPairByToken.entries()) {
     const chainKey = String(pair?.chainId || '').toLowerCase();
     const goplusId = CHAIN_MAP[chainKey]?.goplusId;
-    const addr = String(pair?.baseToken?.address || '').toLowerCase();
-    if (goplusId && /^0x[a-f0-9]{40}$/.test(addr)) {
-      const arr = evmByGoplusChain.get(goplusId) || [];
-      if (arr.length < 15) {
-        arr.push(addr);
-        evmByGoplusChain.set(goplusId, arr);
-      }
+    const rawAddr = String(pair?.baseToken?.address || '').trim();
+    const priceUsd = parseFloat(String(pair?.priceUsd || '0'));
+    const liqUsd = Number(pair?.liquidity?.usd || 0);
+    const mcapUsd = Number(pair?.marketCap || pair?.fdv || 0);
+    if (!goplusId || !rawAddr) continue;
+    // Only spend GoPlus API quota on contracts that can plausibly pass price/liquidity/mcap bounds
+    if (!Number.isFinite(priceUsd) || priceUsd <= 0 || priceUsd > config.maxPriceUsd * 1.25) continue;
+    if (liqUsd < config.minLiquidityUsd * 0.5) continue;
+    if (mcapUsd > config.maxMarketCapUsd * 1.5) continue;
+
+    const arr = addrsByChain.get(goplusId) || [];
+    if (!arr.includes(rawAddr)) {
+      arr.push(rawAddr);
+      addrsByChain.set(goplusId, arr);
     }
-    void tokenId;
   }
 
   let goPlusErrors = 0;
   let goPlusLatency = 0;
-  const goPlusTasks = Array.from(evmByGoplusChain.entries());
-  await mapWithConcurrency(goPlusTasks, 3, async ([goplusId, addrs]) => {
-    const url = `https://api.gopluslabs.io/api/v1/token_security/${goplusId}?contract_addresses=${addrs.join(',')}`;
-    const res = await fetchJsonWithBackoff<{ code?: number; result?: Record<string, any> }>(url, {
-      timeoutMs: 5500,
-      maxRetries: 1,
-    });
-    goPlusLatency = Math.max(goPlusLatency, res.latencyMs);
-    if (!res.ok || !res.data?.result) {
-      goPlusErrors += 1;
-      return;
+  let goPlusVerifiedCount = 0;
+  const goPlusAuthState: { mode: GoPlusAuditResult['authMode'] } = {
+    mode: 'PUBLIC_UNAUTHENTICATED',
+  };
+  const goPlusTasks = Array.from(addrsByChain.entries());
+
+  await mapWithConcurrency(goPlusTasks, 2, async ([goplusId, addrs]) => {
+    const started = Date.now();
+    const batch = await fetchGoPlusTokenSecurityBatch(goplusId, addrs);
+    goPlusLatency = Math.max(goPlusLatency, Date.now() - started);
+    goPlusErrors += batch.errorCount;
+    if (batch.authMode === 'BEARER_TOKEN') {
+      goPlusAuthState.mode = 'BEARER_TOKEN';
     }
-    for (const [addrKey, info] of Object.entries(res.data.result)) {
-      const isHoneypot = info?.is_honeypot === '1' || info?.cannot_sell_all === '1';
-      const buyTax = normalizeTaxToPercent(info?.buy_tax, true);
-      const sellTax = normalizeTaxToPercent(info?.sell_tax, true);
-      let top10Pct: number | null = null;
-      if (Array.isArray(info?.holders) && info.holders.length > 0) {
-        const sum = info.holders
-          .slice(0, 10)
-          .reduce((acc: number, h: any) => acc + (parseFloat(String(h?.percent || '0')) || 0), 0);
-        if (sum > 0) top10Pct = Math.min(100, sum * 100);
-      }
-      let riskScore = 10;
-      if (isHoneypot) riskScore = 100;
-      else {
-        if (info?.is_open_source === '0') riskScore += 25;
-        if (info?.is_mintable === '1') riskScore += 15;
-        if (info?.hidden_owner === '1') riskScore += 20;
-        if (info?.can_take_back_ownership === '1') riskScore += 20;
-        if (buyTax !== null && buyTax > config.maxTaxPct) riskScore += 20;
-        if (sellTax !== null && sellTax > config.maxTaxPct) riskScore += 20;
-      }
-      goPlusRiskMap.set(`${goplusId}_${addrKey.toLowerCase()}`, {
-        isHoneypot,
-        buyTaxPct: buyTax,
-        sellTaxPct: sellTax,
-        holderConcentrationPct: top10Pct,
-        securityRiskScore: Math.min(100, riskScore),
-        httpStatus: res.status,
-      });
+    for (const [lookupLower, audit] of batch.results.entries()) {
+      goPlusRiskMap.set(`${goplusId}_${lookupLower}`, audit);
+      if (audit.auditStatus === 'VERIFIED') goPlusVerifiedCount += 1;
     }
   });
 
   sourceHealth.goplus_security = {
     provider: 'GoPlus Contract Security',
-    status: goPlusTasks.length === 0 ? 'OK' : goPlusErrors === 0 ? 'OK' : goPlusRiskMap.size > 0 ? 'DEGRADED' : 'FAILED',
+    status:
+      goPlusTasks.length === 0
+        ? 'OK'
+        : goPlusErrors === 0
+          ? 'OK'
+          : goPlusVerifiedCount > 0
+            ? 'DEGRADED'
+            : 'FAILED',
     latencyMs: goPlusLatency,
     checkedAt: nowIso,
-    httpStatus: goPlusErrors === 0 ? 200 : null,
+    httpStatus: goPlusVerifiedCount > 0 ? 200 : goPlusErrors > 0 ? 502 : null,
     errorCount: goPlusErrors,
-    message: `${goPlusRiskMap.size} EVM contracts security-audited`,
+    message: `${goPlusVerifiedCount} contracts verified (${goPlusAuthState.mode === 'BEARER_TOKEN' ? 'API Key+Secret Key Bearer' : 'Public Tier'}) · Fail-Closed`,
   };
 
   // Assemble clean RawTokenCandidate objects with strict per-field provenance
@@ -507,26 +491,26 @@ async function hydrateCandidates(
       };
     }
 
-    if (gp) {
+    if (gp && gp.auditStatus === 'VERIFIED') {
       provenance.securityRiskScore = {
-        source: 'GoPlus Security',
-        fetchedAt: nowIso,
+        source: gp.authMode === 'BEARER_TOKEN' ? 'GoPlus Security (Authenticated)' : 'GoPlus Security',
+        fetchedAt: gp.auditedAt,
         httpStatus: gp.httpStatus,
         verified: true,
       };
-      if (gp.holderConcentrationPct !== null) {
+      if (gp.top10HolderPct !== null) {
         provenance.holderConcentrationPct = {
           source: 'GoPlus Holders',
-          fetchedAt: nowIso,
+          fetchedAt: gp.auditedAt,
           httpStatus: gp.httpStatus,
           verified: true,
         };
       }
     } else {
       provenance.securityRiskScore = {
-        source: 'Unverified / Non-EVM or API skipped',
+        source: gp?.errorMessage || 'GoPlus Unverified / Failed (Fail-Closed)',
         fetchedAt: nowIso,
-        httpStatus: 0,
+        httpStatus: gp?.httpStatus || 0,
         verified: false,
       };
     }
@@ -556,12 +540,13 @@ async function hydrateCandidates(
       fdvUsd: Number.isFinite(fdvUsd) ? fdvUsd : marketCapUsd,
       buys24h,
       sells24h,
-      holderConcentrationPct: gp?.holderConcentrationPct ?? null,
+      holderConcentrationPct: gp?.top10HolderPct ?? null,
       unlockRiskScore: null, // Explicitly null unless an authoritative unlock feed is ingested
-      securityRiskScore: gp?.securityRiskScore ?? 20,
-      isHoneypot: gp?.isHoneypot ?? null,
-      buyTaxPct: gp?.buyTaxPct ?? null,
-      sellTaxPct: gp?.sellTaxPct ?? null,
+      securityRiskScore: gp ? gp.securityRiskScore : 100,
+      securityAuditStatus: gp ? gp.auditStatus : 'UNVERIFIED',
+      isHoneypot: gp ? gp.isHoneypot : null,
+      buyTaxPct: gp ? gp.buyTaxPct : null,
+      sellTaxPct: gp ? gp.sellTaxPct : null,
       verifiedExchangeListings: bitgetSpotPrice !== null ? ['Bitget'] : [],
       provenance,
       discoveryOrigin: originLookup.get(tokenId) || 'DEXSCREENER_SEARCH',

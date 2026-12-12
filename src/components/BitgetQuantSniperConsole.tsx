@@ -13,6 +13,13 @@ import {
 import { buildDeterministicClientOid } from '../engine/groundedNarrative';
 import { snapshotToGoldenGerm } from '../engine/snapshotAdapter';
 import { bitgetService } from '../utils/bitgetService';
+import { killSwitch } from '../utils/killSwitch';
+import {
+  auth,
+  fetchUserCommittedClientOidsFromFirestore,
+  fetchUserRiskControlStateFromFirestore,
+  getFirebaseIdToken,
+} from '../firebase';
 import { haptic } from '../utils/hapticFeedback';
 import {
   AlertTriangle,
@@ -96,10 +103,55 @@ export const BitgetQuantSniperConsole: React.FC<BitgetQuantSniperConsoleProps> =
   const [dailyUnrealizedPnlUsd, setDailyUnrealizedPnlUsd] = useState<number>(0);
   const [maxDailyDrawdownPct, setMaxDailyDrawdownPct] = useState<number>(5.0);
 
-  // Execution state & idempotent clientOid registry
+  // Execution state & idempotent clientOid registry (hydrated from Firestore when signed in)
   const [isExecuting, setIsExecuting] = useState<boolean>(false);
   const [executedClientOids, setExecutedClientOids] = useState<Set<string>>(() => new Set());
   const [executionFeed, setExecutionFeed] = useState<SniperExecutionAttempt[]>([]);
+  const [killSwitchEngaged, setKillSwitchEngaged] = useState<boolean>(() => killSwitch.isEngaged());
+  const [killSwitchReason, setKillSwitchReason] = useState<string>(() => killSwitch.getReason());
+
+  // Subscribe to Kill Switch + hydrate persisted per-user risk_controls & idempotency OIDs from Firestore
+  useEffect(() => {
+    const unsub = killSwitch.subscribe((active, reason) => {
+      setKillSwitchEngaged(active);
+      setKillSwitchReason(reason || '');
+      if (active) {
+        setExecutionMode('PRE_FLIGHT');
+        setConfirmArmStep(false);
+      }
+    });
+
+    const user = auth.currentUser;
+    if (user) {
+      void killSwitch.syncFromServer();
+      fetchUserRiskControlStateFromFirestore(user.uid)
+        .then((fsState) => {
+          if (!fsState) return;
+          if (fsState.dailyRealizedPnlUsd !== 0) setDailyRealizedPnlUsd(fsState.dailyRealizedPnlUsd);
+          if (fsState.dailyUnrealizedPnlUsd !== 0) setDailyUnrealizedPnlUsd(fsState.dailyUnrealizedPnlUsd);
+          if (fsState.maxDailyDrawdownPct > 0) setMaxDailyDrawdownPct(fsState.maxDailyDrawdownPct);
+          if (fsState.killSwitchEngaged) {
+            setKillSwitchEngaged(true);
+            setKillSwitchReason(fsState.killSwitchReason || 'Server Kill Switch active');
+          }
+        })
+        .catch(() => {});
+
+      fetchUserCommittedClientOidsFromFirestore(user.uid)
+        .then((oids) => {
+          if (oids.length > 0) {
+            setExecutedClientOids((prev) => {
+              const next = new Set(prev);
+              oids.forEach((o) => next.add(o));
+              return next;
+            });
+          }
+        })
+        .catch(() => {});
+    }
+
+    return unsub;
+  }, []);
 
   // Sync live equity if user connects real account with >= $25 equity
   useEffect(() => {
@@ -107,6 +159,36 @@ export const BitgetQuantSniperConsole: React.FC<BitgetQuantSniperConsoleProps> =
       setEquityOverrideUsd(Number(totalEquityUsd.toFixed(2)));
     }
   }, [isRealAccount, totalEquityUsd]);
+
+  // Debounced sync of per-user drawdown state to server + Firestore when signed in
+  useEffect(() => {
+    if (!auth.currentUser) return;
+    const timer = setTimeout(async () => {
+      const token = await getFirebaseIdToken();
+      if (!token) return;
+      fetch('/api/risk/controls', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({
+          equityBaselineUsd: isRealAccount && totalEquityUsd >= 25 ? totalEquityUsd : equityOverrideUsd,
+          dailyRealizedPnlUsd,
+          dailyUnrealizedPnlUsd,
+          maxDailyDrawdownPct,
+        }),
+      }).catch(() => {});
+    }, 600);
+    return () => clearTimeout(timer);
+  }, [
+    isRealAccount,
+    totalEquityUsd,
+    equityOverrideUsd,
+    dailyRealizedPnlUsd,
+    dailyUnrealizedPnlUsd,
+    maxDailyDrawdownPct,
+  ]);
 
   // Hydrate target signal from Telegram deep link (`snipeRunId`, `tokenId`, `clientOid`)
   useEffect(() => {
@@ -225,6 +307,9 @@ export const BitgetQuantSniperConsole: React.FC<BitgetQuantSniperConsoleProps> =
         `PRICE_CEILING: ${formatPriceUsd(activeSnapshot.priceUsd)} exceeds $${scanConfig.maxPriceUsd.toFixed(2)}`
       );
     }
+    if (killSwitchEngaged) {
+      blocks.push(`KILL_SWITCH_ACTIVE: ${killSwitchReason || 'Emergency trading halt engaged'}`);
+    }
     if (sizing?.circuitBreakerTripped) {
       blocks.push(
         `DAILY_DRAWDOWN_BREAKER: ${sizing.dailyDrawdownPct.toFixed(2)}% >= ${maxDailyDrawdownPct.toFixed(1)}% limit`
@@ -234,7 +319,7 @@ export const BitgetQuantSniperConsole: React.FC<BitgetQuantSniperConsoleProps> =
       blocks.push(`ZERO_POSITION_SIZE: Capped by ${sizing.cappedBy}`);
     }
     return { passed: blocks.length === 0, blocks };
-  }, [activeSnapshot, isRunExpired, scanConfig.maxPriceUsd, sizing, maxDailyDrawdownPct]);
+  }, [activeSnapshot, isRunExpired, scanConfig.maxPriceUsd, sizing, maxDailyDrawdownPct, killSwitchEngaged, killSwitchReason]);
 
   const handleToggleArmAutoSnipe = () => {
     haptic.playTerminalBlip('click');
@@ -318,6 +403,9 @@ export const BitgetQuantSniperConsole: React.FC<BitgetQuantSniperConsoleProps> =
           customTakeProfitPrice: tp1Price,
           customTakeProfit2Price: activeSnapshot.tradePlan.targetPrices[1]?.priceUsd,
           triggerReason: `Quant Sniper ${activeSnapshot.runId} (${activeClientOid})`,
+          clientOid: activeClientOid,
+          runId: activeSnapshot.runId,
+          tokenId: activeSnapshot.tokenId,
         });
 
         setExecutedClientOids((prev) => new Set(prev).add(activeClientOid));

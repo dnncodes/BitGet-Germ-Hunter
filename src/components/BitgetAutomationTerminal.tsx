@@ -781,8 +781,8 @@ if __name__ == "__main__":
 
           {/* Live Trailing Stop Automated Exit Monitor */}
           <TrailingStopMonitor 
-            symbol={orders.length > 0 ? orders[0].symbol : 'ORDIUSDT'}
-            entryPrice={orders.length > 0 ? orders[0].price : 18.50}
+            symbol={orders.length > 0 ? orders[0].symbol : ''}
+            entryPrice={orders.length > 0 ? orders[0].price : 0}
           />
 
           {/* Real-time Typewriter Log Stream */}
@@ -903,7 +903,7 @@ if __name__ == "__main__":
       {/* VIEW 2.1: Auto-Position Sizer */}
       {activeSubTab === 'sizer' && (
         <div className="space-y-6">
-          <AutoPositionSizer />
+          <AutoPositionSizer gems={liveGems} />
         </div>
       )}
 

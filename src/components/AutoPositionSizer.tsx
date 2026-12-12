@@ -16,21 +16,22 @@ import {
   Scale
 } from 'lucide-react';
 import { GoldenGerm } from '../types';
-import { GOLDEN_GERMS_DATABASE } from '../data/goldenGerms';
 import { bitgetService } from '../utils/bitgetService';
 import { haptic } from '../utils/hapticFeedback';
 
 interface AutoPositionSizerProps {
+  gems?: GoldenGerm[];
   initialGem?: GoldenGerm;
   onApplyToSnipe?: (gem: GoldenGerm, customUsd: number, stopLossPct: number, takeProfitPct: number) => void;
 }
 
 export const AutoPositionSizer: React.FC<AutoPositionSizerProps> = ({
+  gems = [],
   initialGem,
   onApplyToSnipe
 }) => {
-  // Available Gems
-  const gemsList: GoldenGerm[] = GOLDEN_GERMS_DATABASE;
+  // Available live scanned gems (zero static seed fallback)
+  const gemsList: GoldenGerm[] = gems.length > 0 ? gems : initialGem ? [initialGem] : [];
   const [selectedGemId, setSelectedGemId] = useState<string>(
     initialGem ? initialGem.id : (gemsList[0]?.id || '')
   );

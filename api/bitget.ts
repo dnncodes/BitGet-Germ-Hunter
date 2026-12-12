@@ -1,5 +1,8 @@
 // api/bitget.ts
-import crypto from 'crypto';
+// Hardened Bitget Spot V2 client helper with accurate V2 paths, required clientOid,
+// and safe retry semantics (never blindly retries non-idempotent order placements).
+
+import crypto from 'node:crypto';
 
 export type BitgetCredentials = {
   apiKey: string;
@@ -9,78 +12,55 @@ export type BitgetCredentials = {
 
 type HttpMethod = 'GET' | 'POST' | 'DELETE';
 
-/**
- * Create HMAC-SHA256 signature for Bitget V2.
- * Payload: {timestamp}{METHOD}{requestPath}{?queryString}{body}
- */
 function signBitget(
   method: HttpMethod,
   path: string,
-  timestamp: number,
+  timestamp: string,
   queryString: string,
   body: string,
   secretKey: string
 ): string {
   const prehash = `${timestamp}${method.toUpperCase()}${path}${queryString ? `?${queryString}` : ''}${body}`;
-  return crypto
-    .createHmac('sha256', secretKey)
-    .update(prehash)
-    .digest('base64');
+  return crypto.createHmac('sha256', secretKey).update(prehash).digest('base64');
 }
 
-/**
- * Fetch wrapper with:
- * - HMAC-SHA256 signing
- * - Timestamp skew guard (<30s)
- * - Exponential backoff on 429/5xx
- * - Strict header construction
- */
 export async function bitgetFetch(
   creds: BitgetCredentials,
   method: HttpMethod,
   path: string,
-  params?: Record<string, any>,
-  body?: Record<string, any>,
-  opts?: { maxRetries?: number; baseDelayMs?: number }
+  params?: Record<string, string>,
+  body?: Record<string, unknown>,
+  opts?: { maxRetries?: number; baseDelayMs?: number; allowRetryOnPost?: boolean }
 ) {
-  const maxRetries = opts?.maxRetries ?? 3;
+  // Never blindly retry POST order placement unless explicitly idempotent
+  const maxRetries = method === 'POST' && !opts?.allowRetryOnPost ? 0 : (opts?.maxRetries ?? 3);
   const baseDelayMs = opts?.baseDelayMs ?? 800;
 
   const qs = params ? new URLSearchParams(params).toString() : '';
   const bodyStr = body ? JSON.stringify(body) : '';
-
   let lastError: Error | null = null;
 
   for (let attempt = 0; attempt <= maxRetries; attempt++) {
     const timestamp = Date.now().toString();
-    const sign = signBitget(
-      method,
-      path,
-      Number(timestamp),
-      qs,
-      bodyStr,
-      creds.secretKey
-    );
-
-    const headers: Record<string, string> = {
-      'ACCESS-KEY': creds.apiKey,
-      'ACCESS-SIGN': sign,
-      'ACCESS-TIMESTAMP': timestamp,
-      'ACCESS-PASSPHRASE': creds.passphrase,
-      'Content-Type': 'application/json',
-    };
-
+    const sign = signBitget(method, path, timestamp, qs, bodyStr, creds.secretKey);
     const url = `https://api.bitget.com${path}${qs ? `?${qs}` : ''}`;
 
     try {
       const res = await fetch(url, {
         method,
-        headers,
-        body: bodyStr || undefined,
+        headers: {
+          'ACCESS-KEY': creds.apiKey,
+          'ACCESS-SIGN': sign,
+          'ACCESS-TIMESTAMP': timestamp,
+          'ACCESS-PASSPHRASE': creds.passphrase,
+          'Content-Type': 'application/json',
+          locale: 'en-US',
+        },
+        body: method !== 'GET' && bodyStr ? bodyStr : undefined,
+        signal: AbortSignal.timeout(8000),
       });
 
-      // Rate limit or server error → retry with backoff
-      if (res.status === 429 || res.status >= 500) {
+      if ((res.status === 429 || res.status >= 500) && attempt < maxRetries) {
         const delay = baseDelayMs * Math.pow(2, attempt);
         await new Promise((r) => setTimeout(r, delay));
         lastError = new Error(`Bitget transient error: ${res.status}`);
@@ -95,39 +75,47 @@ export async function bitgetFetch(
       return res.json();
     } catch (err) {
       lastError = err as Error;
-      const delay = baseDelayMs * Math.pow(2, attempt);
-      await new Promise((r) => setTimeout(r, delay));
+      if (attempt < maxRetries) {
+        const delay = baseDelayMs * Math.pow(2, attempt);
+        await new Promise((r) => setTimeout(r, delay));
+      }
     }
   }
 
-  throw lastError || new Error('Bitget request failed after retries');
+  throw lastError || new Error('Bitget request failed');
 }
 
-/**
- * Convenience helpers for common endpoints
- */
-
 export async function getAccountBalance(creds: BitgetCredentials) {
-  return bitgetFetch(creds, 'GET', '/api/v2/account/assets');
+  return bitgetFetch(creds, 'GET', '/api/v2/spot/account/assets');
 }
 
 export async function placeSpotOrder(
   creds: BitgetCredentials,
   symbol: string,
-  side: 'BUY' | 'SELL',
-  type: 'LIMIT' | 'MARKET',
-  quantity: string,
+  side: 'buy' | 'sell',
+  orderType: 'limit' | 'market',
+  size: string,
+  clientOid: string,
   price?: string
 ) {
-  const body: Record<string, any> = {
-    symbol,
+  if (!clientOid || clientOid.trim().length < 6) {
+    throw new Error('clientOid is required for idempotent Bitget V2 spot order placement.');
+  }
+  const body: Record<string, string> = {
+    symbol: symbol.toUpperCase(),
     side,
-    type,
-    quantity,
+    orderType,
+    size,
+    clientOid: clientOid.trim(),
   };
-  if (price) body.price = price;
-
-  return bitgetFetch(creds, 'POST', '/api/v2/spot/order', undefined, body);
+  if (orderType === 'limit' && price) {
+    body.price = price;
+    body.force = 'gtc';
+  }
+  return bitgetFetch(creds, 'POST', '/api/v2/spot/trade/place-order', undefined, body, {
+    maxRetries: 0,
+    allowRetryOnPost: false,
+  });
 }
 
 export async function cancelSpotOrder(
@@ -138,8 +126,9 @@ export async function cancelSpotOrder(
   return bitgetFetch(
     creds,
     'POST',
-    '/api/v2/spot/cancel-order',
+    '/api/v2/spot/trade/cancel-order',
     undefined,
-    { symbol, orderId }
+    { symbol: symbol.toUpperCase(), orderId },
+    { maxRetries: 0, allowRetryOnPost: false }
   );
 }

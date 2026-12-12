@@ -1,199 +1,170 @@
 import React, { useState } from 'react';
-import { VETTED_CHANNELS, TELEGRAM_ALPHA_FEED } from '../data/telegramFeeds';
 import { TelegramWebhookDiagnostic } from './TelegramWebhookDiagnostic';
-import { 
-  Send, 
-  ExternalLink, 
-  Search, 
-  Radio, 
-  TrendingUp, 
-  Flame, 
-  CheckCircle2,
-  Filter,
-  Users
-} from 'lucide-react';
+import { AlertDelivery, GermSnapshot } from '../engine/scanTypes';
+import { Send, Search, Radio, CheckCircle2, AlertTriangle, ExternalLink } from 'lucide-react';
 
-export const TelegramAlphaRadar: React.FC = () => {
-  const [selectedChannel, setSelectedChannel] = useState<string>('all');
+interface TelegramAlphaRadarProps {
+  alertDeliveries?: AlertDelivery[];
+  snapshots?: GermSnapshot[];
+  onOpenTelegramSummary?: (snapshot: GermSnapshot) => void;
+}
+
+export const TelegramAlphaRadar: React.FC<TelegramAlphaRadarProps> = ({
+  alertDeliveries = [],
+  snapshots = [],
+  onOpenTelegramSummary,
+}) => {
   const [searchQuery, setSearchQuery] = useState<string>('');
 
-  const filteredPosts = TELEGRAM_ALPHA_FEED.filter(post => {
-    const matchesChannel = selectedChannel === 'all' || post.channel === selectedChannel;
-    const matchesSearch = searchQuery === '' || 
-      post.title.toLowerCase().includes(searchQuery.toLowerCase()) ||
-      post.content.toLowerCase().includes(searchQuery.toLowerCase()) ||
-      post.tags.some(t => t.toLowerCase().includes(searchQuery.toLowerCase()));
-    return matchesChannel && matchesSearch;
+  const qualifiedSnapshots = snapshots.filter((s) => s.status === 'QUALIFIED');
+  const filteredDeliveries = alertDeliveries.filter((d) => {
+    if (!searchQuery.trim()) return true;
+    const q = searchQuery.toLowerCase();
+    return (
+      d.symbol.toLowerCase().includes(q) ||
+      d.payloadPreview.toLowerCase().includes(q) ||
+      d.runId.toLowerCase().includes(q)
+    );
   });
 
   return (
     <div className="space-y-4">
-      {/* Real-time Telegram Webhook & Node Connection Diagnostic Panel */}
+      {/* Live Server-Side Bot API Diagnostic */}
       <TelegramWebhookDiagnostic />
-      
-      {/* Vetted Channels Overview Grid */}
-      <div>
-        <div className="flex items-center justify-between mb-2">
+
+      {/* Grounded Alert Candidates from Active Scan */}
+      <div className="bg-[#121212] border border-[#333] p-4 space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#222] pb-2">
           <h2 className="text-xs font-mono uppercase tracking-wider text-[#D4AF37] font-bold flex items-center gap-2">
-            <Radio className="w-3.5 h-3.5 text-blue-400 animate-pulse" />
-            6 VETTED TELEGRAM ALPHA CHANNELS (MONITORED 24/7)
+            <Radio className="w-3.5 h-3.5 text-sky-400" />
+            LIVE QUALIFIED SUB-$1.00 ALERT CANDIDATES ({qualifiedSnapshots.length})
           </h2>
-          <span className="text-[10px] font-mono text-gray-500">LIVE POLLING STREAM ACTIVE</span>
+          <span className="text-[10px] font-mono text-gray-500">
+            STRICT DEDUPLICATION: runId + tokenId + tier
+          </span>
         </div>
 
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
-          {VETTED_CHANNELS.map((ch, idx) => (
-            <div 
-              key={idx}
-              className={`p-3 border transition-all ${
-                selectedChannel === ch.name
-                  ? 'bg-[#1A1A1A] border-[#D4AF37]'
-                  : 'bg-[#121212] border-[#333] hover:border-gray-500'
-              }`}
-            >
-              <div className="flex items-start justify-between">
-                <div>
-                  <h3 className="font-bold text-white text-xs font-mono flex items-center gap-1.5 uppercase">
-                    {ch.name}
-                  </h3>
-                  <a 
-                    href={ch.url} 
-                    target="_blank" 
-                    rel="noopener noreferrer"
-                    className="text-[10px] font-mono text-blue-400 hover:underline flex items-center gap-1 mt-0.5"
-                  >
-                    <span>{ch.handle}</span>
-                    <ExternalLink className="w-2.5 h-2.5" />
-                  </a>
-                </div>
-                <span className="text-[9px] font-mono px-1.5 py-0.5 bg-black text-gray-300 border border-[#333]">
-                  {ch.badge}
-                </span>
-              </div>
-
-              <p className="text-[11px] text-gray-400 mt-2 line-clamp-2 font-mono">
-                {ch.description}
-              </p>
-
-              <div className="mt-2.5 pt-2 border-t border-[#222] flex items-center justify-between text-[10px] font-mono">
-                <span className="text-gray-500 flex items-center gap-1">
-                  <Users className="w-3 h-3 text-gray-400" /> {ch.followers}
-                </span>
-                <button
-                  onClick={() => setSelectedChannel(selectedChannel === ch.name ? 'all' : ch.name)}
-                  className={`text-[10px] px-2 py-0.5 border font-mono transition-colors uppercase ${
-                    selectedChannel === ch.name
-                      ? 'bg-[#D4AF37] text-black border-[#D4AF37] font-bold'
-                      : 'bg-black text-gray-400 border-[#333] hover:text-white'
-                  }`}
-                >
-                  {selectedChannel === ch.name ? 'ACTIVE' : 'FILTER'}
-                </button>
-              </div>
-            </div>
-          ))}
-        </div>
-      </div>
-
-      {/* Feed Filters & Search Bar */}
-      <div className="bg-[#121212] border border-[#333] p-3 flex flex-col sm:flex-row items-center justify-between gap-3">
-        <div className="relative w-full sm:w-80">
-          <Search className="w-3.5 h-3.5 text-gray-500 absolute left-3 top-1/2 -translate-y-1/2" />
-          <input
-            type="text"
-            value={searchQuery}
-            onChange={(e) => setSearchQuery(e.target.value)}
-            placeholder="Filter keywords, tickers ($SMESH, $NXUSD)..."
-            className="w-full pl-8 pr-3 py-1 bg-black border border-[#333] text-xs font-mono text-white focus:outline-none focus:border-[#D4AF37]"
-          />
-        </div>
-
-        <div className="flex items-center space-x-1.5 w-full sm:w-auto overflow-x-auto text-[11px] font-mono">
-          <button
-            onClick={() => setSelectedChannel('all')}
-            className={`px-2.5 py-1 border whitespace-nowrap transition-colors uppercase ${
-              selectedChannel === 'all'
-                ? 'bg-[#1A1A1A] text-[#D4AF37] border-[#D4AF37] font-bold'
-                : 'bg-black text-gray-400 border-[#222] hover:text-white'
-            }`}
-          >
-            All Feeds
-          </button>
-          {VETTED_CHANNELS.map((ch, idx) => (
-            <button
-              key={idx}
-              onClick={() => setSelectedChannel(ch.name)}
-              className={`px-2 py-1 border whitespace-nowrap transition-colors uppercase ${
-                selectedChannel === ch.name
-                  ? 'bg-[#1A1A1A] text-blue-400 border-blue-400 font-bold'
-                  : 'bg-black text-gray-400 border-[#222] hover:text-white'
-              }`}
-            >
-              {ch.name.split(' ')[0]}
-            </button>
-          ))}
-        </div>
-      </div>
-
-      {/* Feed Stream */}
-      <div className="space-y-3">
-        {filteredPosts.length === 0 ? (
-          <div className="p-8 text-center bg-[#121212] border border-[#333]">
-            <p className="text-gray-400 font-mono text-xs">NO SIGNALS MATCH YOUR SEARCH IN TELEGRAM RADAR.</p>
+        {qualifiedSnapshots.length === 0 ? (
+          <div className="p-6 bg-black border border-[#222] text-center font-mono text-xs text-gray-400 space-y-1">
+            <AlertTriangle className="w-4 h-4 text-amber-400 mx-auto" />
+            <p className="text-gray-300">No QUALIFIED live snapshots ready for Telegram dispatch.</p>
+            <p className="text-[10px] text-gray-500">
+              Only tokens passing all fail-closed hard gates (including GoPlus audit) can trigger automated Telegram alerts.
+            </p>
           </div>
         ) : (
-          filteredPosts.map((post) => (
-            <div 
-              key={post.id}
-              className="bg-[#121212] border border-[#333] hover:border-gray-600 p-3.5 shadow-lg transition-all"
-            >
-              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-[#222] pb-2 mb-2.5">
-                <div className="flex items-center space-x-2 flex-wrap text-[10px] font-mono">
-                  <span className="px-1.5 py-0.5 bg-black text-blue-400 border border-[#333] font-bold flex items-center gap-1 uppercase">
-                    <Send className="w-2.5 h-2.5" /> {post.channel}
-                  </span>
-                  <span className="px-1.5 py-0.5 bg-black text-gray-300 border border-[#222] uppercase">
-                    {post.category}
-                  </span>
-                  <span className="px-1.5 py-0.5 bg-black text-[#00FF41] border border-[#00FF41]/40 uppercase font-bold">
-                    {post.sentiment}
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-2.5">
+            {qualifiedSnapshots.slice(0, 6).map((snap) => (
+              <div
+                key={snap.id}
+                className="p-3 bg-black border border-[#262626] flex flex-col justify-between gap-2 font-mono text-xs"
+              >
+                <div>
+                  <div className="flex items-center justify-between">
+                    <span className="font-bold text-white">
+                      #{snap.rank ?? '—'} ${snap.symbol}
+                    </span>
+                    <span className="text-[10px] text-[#00FF41] font-bold">
+                      Score {snap.compositeScore.toFixed(1)}
+                    </span>
+                  </div>
+                  <div className="text-[10px] text-gray-400 mt-1 tabular-nums">
+                    {snap.chain} · ${snap.priceUsd < 0.01 ? snap.priceUsd.toFixed(6) : snap.priceUsd.toFixed(4)} · Liq $
+                    {(snap.liquidityUsd / 1000).toFixed(0)}K
+                  </div>
+                </div>
+                {onOpenTelegramSummary && (
+                  <button
+                    type="button"
+                    onClick={() => onOpenTelegramSummary(snap)}
+                    className="w-full py-1.5 bg-[#1A2029] hover:bg-[#D4AF37] text-[#D4AF37] hover:text-black border border-[#D4AF37]/40 text-[10px] font-bold uppercase transition-colors flex items-center justify-center gap-1.5 cursor-pointer"
+                  >
+                    <Send className="w-3 h-3" />
+                    <span>Inspect &amp; Dispatch 6-Line Alert</span>
+                  </button>
+                )}
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+
+      {/* Verified Dispatched Alert Ledger */}
+      <div className="bg-[#121212] border border-[#333] p-4 space-y-3">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-[#222] pb-2.5">
+          <h3 className="text-xs font-mono font-bold text-white uppercase tracking-wider flex items-center gap-2">
+            <Send className="w-3.5 h-3.5 text-[#00FF41]" />
+            <span>VERIFIED TELEGRAM DISPATCH AUDIT LOG ({filteredDeliveries.length})</span>
+          </h3>
+          <div className="relative w-full sm:w-72">
+            <Search className="w-3.5 h-3.5 text-gray-500 absolute left-2.5 top-1/2 -translate-y-1/2" />
+            <input
+              type="text"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder="Filter dispatched ticker or runId..."
+              className="w-full pl-8 pr-3 py-1 bg-black border border-[#333] text-xs font-mono text-white focus:outline-none focus:border-[#D4AF37]"
+            />
+          </div>
+        </div>
+
+        {filteredDeliveries.length === 0 ? (
+          <div className="p-8 text-center bg-black border border-[#222] font-mono text-xs text-gray-400 space-y-1">
+            <p className="text-gray-300">No Telegram alerts have been dispatched in this session.</p>
+            <p className="text-[10px] text-gray-500">
+              Select any qualified token from Radar or above to preview and broadcast a verified 6-line Telegram sniper alert.
+            </p>
+          </div>
+        ) : (
+          <div className="space-y-2.5">
+            {filteredDeliveries.map((delivery) => (
+              <div
+                key={delivery.alertId}
+                className="bg-black border border-[#262626] p-3 font-mono text-xs space-y-2"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#1E1E1E] pb-1.5 text-[10px]">
+                  <div className="flex items-center gap-2">
+                    <span className="px-1.5 py-0.5 bg-[#1A1A1A] text-[#D4AF37] border border-[#333] font-bold">
+                      ${delivery.symbol}
+                    </span>
+                    <span className="text-gray-400">Run: {delivery.runId}</span>
+                    <span
+                      className={`px-1.5 py-0.5 border font-bold ${
+                        delivery.deliveryStatus === 'SENT'
+                          ? 'text-[#00FF41] border-[#00FF41]/40 bg-[#00FF41]/10'
+                          : delivery.deliveryStatus === 'DRY_RUN'
+                          ? 'text-sky-400 border-sky-500/40 bg-sky-500/10'
+                          : 'text-red-400 border-red-500/40 bg-red-500/10'
+                      }`}
+                    >
+                      {delivery.deliveryStatus}
+                    </span>
+                  </div>
+                  <span className="text-gray-500">
+                    {(delivery.deliveredAt || delivery.createdAt).slice(0, 19).replace('T', ' ')} UTC
                   </span>
                 </div>
-                <div className="flex items-center space-x-2 text-[10px] font-mono text-gray-500">
-                  <span>{post.date}</span>
-                  <a
-                    href={post.channel_url}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="text-blue-400 hover:underline flex items-center gap-0.5"
-                  >
-                    <span>Channel</span>
-                    <ExternalLink className="w-2.5 h-2.5" />
-                  </a>
+
+                <pre className="text-[11px] text-gray-200 whitespace-pre-wrap leading-relaxed">
+                  {delivery.payloadPreview}
+                </pre>
+
+                <div className="flex items-center justify-between text-[10px] text-gray-500 pt-1">
+                  <span className="inline-flex items-center gap-1">
+                    <CheckCircle2 className="w-3 h-3 text-[#00FF41]" />
+                    Dedupe Key: {delivery.dedupKey}
+                  </span>
+                  {delivery.errorMessage ? (
+                    <span className="text-red-400 truncate max-w-xs">{delivery.errorMessage}</span>
+                  ) : (
+                    <span className="inline-flex items-center gap-1 text-sky-400">
+                      Hash {delivery.payloadHash.slice(0, 10)} <ExternalLink className="w-2.5 h-2.5" />
+                    </span>
+                  )}
                 </div>
               </div>
-
-              <h4 className="text-sm font-bold text-white mb-1.5 font-sans">
-                {post.title}
-              </h4>
-
-              <p className="text-xs text-gray-300 leading-relaxed bg-black p-2.5 border border-[#222] font-mono">
-                {post.content}
-              </p>
-
-              <div className="mt-2 flex items-center space-x-1.5 flex-wrap gap-y-1 text-[10px] font-mono">
-                <span className="text-gray-500">SIGNALS:</span>
-                {post.tags.map((tag, idx) => (
-                  <span 
-                    key={idx}
-                    className="px-1.5 py-0.5 bg-[#1A1A1A] text-[#D4AF37] border border-[#333]"
-                  >
-                    {tag}
-                  </span>
-                ))}
-              </div>
-            </div>
-          ))
+            ))}
+          </div>
         )}
       </div>
     </div>

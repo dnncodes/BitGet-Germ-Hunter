@@ -1,12 +1,32 @@
 // api/bitget/proxy.ts
-// Production Vercel Edge Function for Bitget V2 API Proxy with HMAC-SHA256 & Circuit Breaker
+// Hardened Vercel Edge Function for Bitget V2 API Proxy:
+// - Requires verified Firebase ID token (never exposes server env Bitget keys to unauthenticated callers)
+// - Enforces strict Bitget V2 Spot read/trade endpoint allowlist (zero withdrawals/transfers, zero path traversal)
+// - Enforces server-checked Firestore per-user Kill Switch & daily drawdown circuit breaker (never trusts client headers alone)
+
+import firebaseConfig from '../../firebase-applet-config.json';
+
 export const config = {
   runtime: 'edge',
 };
 
 const BITGET_API_HOST = 'https://api.bitget.com';
 
-// WebCrypto HMAC SHA-256 for Edge runtime
+const ALLOWED_BITGET_ENDPOINTS = new Set([
+  '/api/v2/public/time',
+  '/api/v2/spot/public/symbols',
+  '/api/v2/spot/market/tickers',
+  '/api/v2/spot/market/orderbook',
+  '/api/v2/spot/market/candles',
+  '/api/v2/spot/account/assets',
+  '/api/v2/spot/account/info',
+  '/api/v2/spot/trade/unfilled-orders',
+  '/api/v2/spot/trade/history-orders',
+  '/api/v2/spot/trade/orderInfo',
+  '/api/v2/spot/trade/place-order',
+  '/api/v2/spot/trade/cancel-order',
+]);
+
 async function createHmacSha256Base64(message: string, secretKey: string): Promise<string> {
   const enc = new TextEncoder();
   const key = await crypto.subtle.importKey(
@@ -17,105 +37,177 @@ async function createHmacSha256Base64(message: string, secretKey: string): Promi
     ['sign']
   );
   const signature = await crypto.subtle.sign('HMAC', key, enc.encode(message));
-  
-  // Convert ArrayBuffer to Base64 in Edge runtime
   let binary = '';
   const bytes = new Uint8Array(signature);
-  const len = bytes.byteLength;
-  for (let i = 0; i < len; i++) {
+  for (let i = 0; i < bytes.byteLength; i++) {
     binary += String.fromCharCode(bytes[i]);
   }
   return btoa(binary);
+}
+
+async function verifyFirebaseUserAndRiskState(authHeader: string | null): Promise<{
+  uid: string;
+  killSwitchEngaged: boolean;
+  circuitBreakerTripped: boolean;
+} | null> {
+  if (!authHeader || !authHeader.toLowerCase().startsWith('bearer ')) return null;
+  const token = authHeader.slice(7).trim();
+  if (token.length < 20) return null;
+
+  // Verify token directly against Firebase Identity Toolkit (Edge-compatible cryptographic check)
+  const lookupRes = await fetch(
+    `https://identitytoolkit.googleapis.com/v1/accounts:lookup?key=${encodeURIComponent(firebaseConfig.apiKey)}`,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ idToken: token }),
+    }
+  );
+  if (!lookupRes.ok) return null;
+  const lookupJson = (await lookupRes.json()) as {
+    users?: Array<{ localId?: string; emailVerified?: boolean }>;
+  };
+  const user = lookupJson?.users?.[0];
+  if (!user?.localId || user.emailVerified !== true) return null;
+
+  // Authoritative per-user Kill Switch & Drawdown check from Firestore
+  let killSwitchEngaged = false;
+  let circuitBreakerTripped = false;
+  const dbId = encodeURIComponent(firebaseConfig.firestoreDatabaseId || '(default)');
+  const riskUrl = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(firebaseConfig.projectId)}/databases/${dbId}/documents/users/${encodeURIComponent(user.localId)}/risk_controls/state`;
+  const riskRes = await fetch(riskUrl, {
+    headers: { Authorization: `Bearer ${token}`, Accept: 'application/json' },
+  });
+  if (riskRes.ok) {
+    const doc = (await riskRes.json()) as { fields?: Record<string, any> };
+    killSwitchEngaged = Boolean(doc.fields?.killSwitchEngaged?.booleanValue);
+    circuitBreakerTripped = Boolean(doc.fields?.circuitBreakerTripped?.booleanValue);
+  }
+
+  return { uid: user.localId, killSwitchEngaged, circuitBreakerTripped };
 }
 
 export default async function handler(req: Request): Promise<Response> {
   if (req.method !== 'POST') {
     return new Response(JSON.stringify({ error: 'METHOD_NOT_ALLOWED' }), {
       status: 405,
-      headers: { 'Content-Type': 'application/json' }
+      headers: { 'Content-Type': 'application/json' },
     });
   }
 
-  // Emergency Kill Switch Header Check
-  const killSwitchEngaged = req.headers.get('x-kill-switch-engaged');
-  if (killSwitchEngaged === 'true' || killSwitchEngaged === '1') {
-    return new Response(JSON.stringify({
-      code: 'EMERGENCY_HALT_ACTIVE',
-      msg: 'Circuit Breaker engaged: All automated Bitget trade executions are blocked by the Kill Switch.'
-    }), {
-      status: 403,
-      headers: { 'Content-Type': 'application/json' }
-    });
+  const verifiedUser = await verifyFirebaseUserAndRiskState(req.headers.get('authorization'));
+  if (!verifiedUser) {
+    return new Response(
+      JSON.stringify({
+        error: 'UNAUTHORIZED',
+        msg: 'Verified Firebase Authentication Bearer token is required for Bitget proxy access.',
+      }),
+      { status: 401, headers: { 'Content-Type': 'application/json' } }
+    );
   }
 
   try {
     const payload = await req.json();
-    const { endpoint, method = 'GET', params = {}, body = null, credentials } = payload;
+    const { endpoint, method = 'GET', params = {}, body = null, credentials } = payload || {};
 
-    if (!endpoint || typeof endpoint !== 'string') {
-      return new Response(JSON.stringify({ error: 'MISSING_ENDPOINT' }), {
+    if (!endpoint || typeof endpoint !== 'string' || !ALLOWED_BITGET_ENDPOINTS.has(endpoint)) {
+      return new Response(
+        JSON.stringify({
+          error: 'ENDPOINT_NOT_ALLOWED',
+          msg: 'Requested Bitget path is not in the Spot Read/Trade allowlist (withdrawals/transfers blocked).',
+        }),
+        { status: 403, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+
+    const upperMethod = String(method || 'GET').toUpperCase();
+    if (!['GET', 'POST'].includes(upperMethod)) {
+      return new Response(JSON.stringify({ error: 'INVALID_HTTP_METHOD' }), {
         status: 400,
-        headers: { 'Content-Type': 'application/json' }
+        headers: { 'Content-Type': 'application/json' },
       });
     }
 
-    // Determine credentials: either from request body or server-side env
+    const isTradeMutation = endpoint === '/api/v2/spot/trade/place-order';
+    if (isTradeMutation) {
+      if (verifiedUser.killSwitchEngaged || req.headers.get('x-kill-switch-engaged') === 'true') {
+        return new Response(
+          JSON.stringify({
+            code: 'EMERGENCY_HALT_ACTIVE',
+            msg: 'Server Kill Switch engaged in Firestore: All Bitget order executions are blocked.',
+          }),
+          { status: 403, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      if (verifiedUser.circuitBreakerTripped) {
+        return new Response(
+          JSON.stringify({
+            code: 'DAILY_DRAWDOWN_LOCKED',
+            msg: 'Daily drawdown circuit breaker tripped in Firestore: New Bitget entries are halted.',
+          }),
+          { status: 403, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      if (!body?.clientOid || typeof body.clientOid !== 'string') {
+        return new Response(
+          JSON.stringify({
+            code: 'CLIENT_OID_REQUIRED',
+            msg: 'Idempotent clientOid is required for spot order placement.',
+          }),
+          { status: 400, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+    }
+
     const apiKey = credentials?.apiKey || process.env.BITGET_API_KEY;
     const secretKey = credentials?.secretKey || process.env.BITGET_SECRET_KEY;
     const passphrase = credentials?.passphrase || process.env.BITGET_PASSPHRASE;
 
     if (!apiKey || !secretKey || !passphrase) {
-      return new Response(JSON.stringify({
-        error: 'BITGET_CREDENTIALS_REQUIRED',
-        msg: 'Missing Bitget API Key, Secret, or Passphrase. Please configure in Vault or environment variables.'
-      }), {
-        status: 401,
-        headers: { 'Content-Type': 'application/json' }
-      });
+      return new Response(
+        JSON.stringify({
+          error: 'BITGET_CREDENTIALS_REQUIRED',
+          msg: 'Missing Bitget API Key, Secret, or Passphrase.',
+        }),
+        { status: 401, headers: { 'Content-Type': 'application/json' } }
+      );
     }
 
-    // Construct query string & body string
-    const qs = Object.keys(params).length > 0 ? new URLSearchParams(params).toString() : '';
+    const qs = params && Object.keys(params).length > 0 ? new URLSearchParams(params).toString() : '';
     const bodyStr = body ? JSON.stringify(body) : '';
     const timestamp = Date.now().toString();
-
-    // Bitget V2 pre-hash string: {timestamp}{method}{requestPath}{?queryString}{body}
-    const prehash = `${timestamp}${method.toUpperCase()}${endpoint}${qs ? `?${qs}` : ''}${bodyStr}`;
+    const prehash = `${timestamp}${upperMethod}${endpoint}${qs ? `?${qs}` : ''}${bodyStr}`;
     const sign = await createHmacSha256Base64(prehash, secretKey);
 
     const targetUrl = `${BITGET_API_HOST}${endpoint}${qs ? `?${qs}` : ''}`;
-
-    const headers: Record<string, string> = {
-      'ACCESS-KEY': apiKey,
-      'ACCESS-SIGN': sign,
-      'ACCESS-TIMESTAMP': timestamp,
-      'ACCESS-PASSPHRASE': passphrase,
-      'Content-Type': 'application/json',
-      'locale': 'en-US'
-    };
-
     const upstreamRes = await fetch(targetUrl, {
-      method: method.toUpperCase(),
-      headers,
-      body: method.toUpperCase() !== 'GET' && bodyStr ? bodyStr : undefined
+      method: upperMethod,
+      headers: {
+        'ACCESS-KEY': apiKey,
+        'ACCESS-SIGN': sign,
+        'ACCESS-TIMESTAMP': timestamp,
+        'ACCESS-PASSPHRASE': passphrase,
+        'Content-Type': 'application/json',
+        locale: 'en-US',
+      },
+      body: upperMethod !== 'GET' && bodyStr ? bodyStr : undefined,
     });
 
     const responseData = await upstreamRes.json();
-
     return new Response(JSON.stringify(responseData), {
       status: upstreamRes.status,
       headers: {
         'Content-Type': 'application/json',
-        'X-Bitget-Proxy-Version': 'v3.2'
-      }
+        'X-Bitget-Proxy-Version': 'v3.3-hardened',
+      },
     });
   } catch (err: any) {
-    return new Response(JSON.stringify({
-      error: 'BITGET_PROXY_ERROR',
-      message: err?.message || 'Failed to proxy request to Bitget'
-    }), {
-      status: 500,
-      headers: { 'Content-Type': 'application/json' }
-    });
+    return new Response(
+      JSON.stringify({
+        error: 'BITGET_PROXY_ERROR',
+        message: err?.message || 'Failed to proxy request to Bitget',
+      }),
+      { status: 500, headers: { 'Content-Type': 'application/json' } }
+    );
   }
 }
