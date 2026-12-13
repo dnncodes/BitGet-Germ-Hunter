@@ -364,14 +364,14 @@ if __name__ == "__main__":
             <div className="flex items-center space-x-2">
               <span className="px-2 py-0.5 bg-[#00FF41]/20 text-[#00FF41] border border-[#00FF41]/40 text-[10px] font-mono font-bold tracking-widest uppercase flex items-center gap-1">
                 <ShieldCheck className="w-3 h-3 text-[#00FF41]" />
-                <span>BITGET REAL ACCOUNT API SUITE</span>
+                <span>BITGET SPOT API SUITE</span>
               </span>
               <span className={`px-2 py-0.5 border text-[10px] font-mono font-bold ${
                 isRealAccount 
                   ? 'bg-[#00FF41]/10 text-[#00FF41] border-[#00FF41]/40' 
                   : 'bg-[#D4AF37]/10 text-[#D4AF37] border-[#D4AF37]/40'
               }`}>
-                {isRealAccount ? '● LIVE REAL ACCOUNT' : '● SANDBOX SIMULATION'}
+                {isRealAccount ? '● LIVE ACCOUNT LINKED · ORDERS DISABLED' : '● SANDBOX SIMULATION'}
               </span>
               {vaultSource === 'SERVER_ENV_SECRET_VAULT' && (
                 <span className="px-2 py-0.5 bg-blue-500/10 text-blue-400 border border-blue-500/40 text-[10px] font-mono font-bold flex items-center gap-1">
@@ -384,7 +384,7 @@ if __name__ == "__main__":
               <span>Bitget Automated Asymmetric Sniper Engine</span>
             </h1>
             <p className="text-gray-400 text-xs mt-1 max-w-2xl font-mono">
-              Direct Bitget REST API V2 integration. Zero-withdrawal security protocol, anti-replay millisecond nonces, and automated bracket execution for detected Golden Germs.
+              Read-only Bitget market/account diagnostics and sandbox pre-flight sizing. Live order placement and cancellation are disabled until trusted server-side risk controls are configured; key permissions and account protections remain unverified.
             </p>
           </div>
 
@@ -392,14 +392,14 @@ if __name__ == "__main__":
           <div className="flex flex-col sm:flex-row sm:items-center space-y-3 sm:space-y-0 sm:space-x-4 bg-black/80 border border-[#2A2A2A] p-3 sm:px-4 sm:py-3 font-mono">
             <div>
               <div className="flex items-center justify-between">
-                <span className="text-[10px] text-gray-500 uppercase block">Bitget Spot Equity</span>
+                <span className="text-[10px] text-gray-500 uppercase block">{isRealAccount ? 'Verified Bitget Spot Equity' : 'Demo Portfolio Equity'}</span>
                 <div className="flex items-center space-x-1.5 ml-2">
                   <button
                     type="button"
                     onClick={handleRefreshBalances}
-                    disabled={isRefreshingBalances}
-                    className="text-[9px] text-[#00FF41] hover:underline flex items-center gap-0.5"
-                    title="Sync live assets from Bitget"
+                    disabled={isRefreshingBalances || !isRealAccount}
+                    className="text-[9px] text-[#00FF41] hover:underline flex items-center gap-0.5 disabled:cursor-not-allowed disabled:opacity-50"
+                    title={isRealAccount ? 'Sync live assets from Bitget' : 'Demo balances are local and cannot be synced'}
                   >
                     <RefreshCw className={`w-2.5 h-2.5 ${isRefreshingBalances ? 'animate-spin' : ''}`} />
                     <span>Sync</span>
@@ -423,7 +423,7 @@ if __name__ == "__main__":
                 <span className="text-xs text-gray-400 font-normal ml-1">USD</span>
               </div>
               <div className="text-[10px] text-[#00FF41] flex items-center gap-1">
-                <span>Available USDT:</span>
+                <span>{isRealAccount ? 'Available USDT:' : 'Demo USDT:'}</span>
                 <strong>${availableUsdt.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</strong>
               </div>
             </div>

@@ -77,6 +77,7 @@ class BitgetService {
     lastChecked: Date.now()
   };
   private isRealAccountActive: boolean = false;
+  private serverSessionToken = '';
   private serverVaultSource: string = 'NONE';
   private maskedKey: string = '';
   private pingIntervalId: any = null;
@@ -474,9 +475,13 @@ class BitgetService {
     const passphrase = cleanStr(credentials.passphrase);
 
     try {
+      const firebaseIdToken = await getFirebaseIdToken();
       const res = await fetch('/api/bitget/verify', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          ...(firebaseIdToken ? { Authorization: `Bearer ${firebaseIdToken}` } : {}),
+        },
         body: JSON.stringify({ apiKey, secretKey, passphrase })
       });
 
@@ -502,21 +507,12 @@ class BitgetService {
 
         // 2. Persist safe metadata in local storage
         const maskedKey = data.maskedKey || `${apiKey.slice(0, 4)}...${apiKey.slice(-4)}`;
-        const sessionToken = data.sessionToken;
+        this.serverSessionToken = typeof data.sessionToken === 'string' ? data.sessionToken : '';
 
         const sanitizedToPersist = {
-          apiKey,
-          sessionToken,
           maskedKey,
           environment: 'live',
           label: 'Bitget Live Real Account',
-          isConfigured: true,
-          permissions: {
-            read: true,
-            trade: true,
-            withdraw: data.permissions?.withdraw || false
-          },
-          ipWhitelisted: true,
           lastVerified: Date.now()
         };
 
@@ -570,16 +566,23 @@ class BitgetService {
   }
 
   public async disconnectRealAccount(): Promise<void> {
+    let serverSessionRevoked = false;
     try {
-      await fetch('/api/bitget/disconnect', {
+      const firebaseIdToken = await getFirebaseIdToken();
+      const response = await fetch('/api/bitget/disconnect', {
         method: 'POST',
-        headers: this.getAuthHeaders()
+        headers: {
+          ...this.getAuthHeaders(),
+          ...(firebaseIdToken ? { Authorization: `Bearer ${firebaseIdToken}` } : {}),
+        }
       });
-    } catch (e) {
-      // Non-blocking disconnect
+      serverSessionRevoked = response.ok;
+    } catch {
+      serverSessionRevoked = false;
     }
 
     memoryVault.clearSessionCredentials();
+    this.serverSessionToken = '';
     webCryptoVault.purgeAllVolatileCredentials('User Disconnected Bitget Account');
     bitgetDiagnosticService.resetOnLogout();
     localStorage.removeItem(STORAGE_KEYS.CREDENTIALS);
@@ -591,7 +594,7 @@ class BitgetService {
 
     this.addLog({
       level: 'warning',
-      message: 'Bitget Live Real Account disconnected. In-memory session shredded. Switched back to Sandbox Simulation.'
+      message: `Browser credentials cleared. Server credential session ${serverSessionRevoked ? 'revoked' : 'could not be confirmed as revoked'}; switched to paper mode.`,
     });
 
     this.pingConnection();
@@ -688,28 +691,32 @@ class BitgetService {
     let stored: Partial<BitgetCredentials> = {};
     try {
       const raw = localStorage.getItem(STORAGE_KEYS.CREDENTIALS);
-      if (raw) stored = JSON.parse(raw);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        stored = {
+          maskedKey: typeof parsed.maskedKey === 'string' ? parsed.maskedKey : undefined,
+          environment: parsed.environment === 'live' || parsed.environment === 'demo' ? parsed.environment : undefined,
+          label: typeof parsed.label === 'string' ? parsed.label : undefined,
+          lastVerified: Number.isFinite(parsed.lastVerified) ? parsed.lastVerified : undefined,
+        };
+        localStorage.setItem(STORAGE_KEYS.CREDENTIALS, JSON.stringify(stored));
+      }
     } catch (e) {
       console.error('Failed to parse Bitget credentials', e);
     }
 
     const sessionCreds = memoryVault.getSessionCredentials();
 
+    const apiKey = sessionCreds.apiKey || '';
     return {
-      apiKey: sessionCreds.apiKey || stored.apiKey || '',
-      secretKey: sessionCreds.secretKey || '', // Secrets kept volatile in memory only
+      apiKey,
+      secretKey: sessionCreds.secretKey || '',
       passphrase: sessionCreds.passphrase || '',
-      sessionToken: stored.sessionToken,
-      maskedKey: stored.maskedKey || (stored.apiKey ? `${stored.apiKey.slice(0, 4)}...${stored.apiKey.slice(-4)}` : undefined),
+      sessionToken: this.serverSessionToken || undefined,
+      maskedKey: stored.maskedKey || (apiKey ? `${apiKey.slice(0, 4)}...${apiKey.slice(-4)}` : undefined),
       environment: (stored.environment as 'live' | 'demo') || (this.isRealAccountActive ? 'live' : 'demo'),
       label: stored.label || (this.isRealAccountActive ? 'Bitget Real Account' : 'Bitget Demo Sandbox'),
-      isConfigured: Boolean(stored.isConfigured || stored.apiKey || sessionCreds.apiKey || stored.environment === 'demo'),
-      permissions: {
-        read: true,
-        trade: true,
-        withdraw: false // Hardened zero-withdrawal security policy
-      },
-      ipWhitelisted: stored.ipWhitelisted ?? true,
+      isConfigured: Boolean(apiKey && sessionCreds.secretKey && sessionCreds.passphrase),
       lastVerified: stored.lastVerified || Date.now()
     };
   }
@@ -727,9 +734,13 @@ class BitgetService {
 
       // 2. Register with server session vault (returns volatile sessionToken)
       try {
+        const firebaseIdToken = await getFirebaseIdToken();
         const sessionRes = await fetch('/api/bitget/session', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: {
+            'Content-Type': 'application/json',
+            ...(firebaseIdToken ? { Authorization: `Bearer ${firebaseIdToken}` } : {}),
+          },
           body: JSON.stringify({
             apiKey: creds.apiKey,
             secretKey: creds.secretKey,
@@ -740,6 +751,7 @@ class BitgetService {
           const sData = await sessionRes.json();
           if (sData.success && sData.sessionToken) {
             creds.sessionToken = sData.sessionToken;
+            this.serverSessionToken = sData.sessionToken;
             creds.maskedKey = sData.maskedKey;
           }
         }
@@ -752,18 +764,9 @@ class BitgetService {
 
     // 3. Persist ONLY non-sensitive metadata in localStorage (NEVER store secretKey or passphrase in plaintext)
     const sanitizedToPersist = {
-      apiKey: creds.apiKey || current.apiKey || '',
-      sessionToken: creds.sessionToken || current.sessionToken,
       maskedKey,
       environment: creds.environment || current.environment,
       label: creds.label || current.label,
-      isConfigured: Boolean(creds.apiKey || current.apiKey || creds.environment === 'demo'),
-      permissions: {
-        read: true,
-        trade: true,
-        withdraw: false
-      },
-      ipWhitelisted: true,
       lastVerified: Date.now()
     };
 
@@ -771,13 +774,16 @@ class BitgetService {
 
     const updated: BitgetCredentials = {
       ...sanitizedToPersist,
+      apiKey: creds.apiKey || current.apiKey || '',
+      sessionToken: this.serverSessionToken || undefined,
       secretKey: creds.secretKey || memoryVault.getSessionCredentials().secretKey || '',
-      passphrase: creds.passphrase || memoryVault.getSessionCredentials().passphrase || ''
+      passphrase: creds.passphrase || memoryVault.getSessionCredentials().passphrase || '',
+      isConfigured: Boolean(creds.apiKey && creds.secretKey && creds.passphrase),
     };
 
     this.addLog({
       level: 'security',
-      message: `Bitget API Credentials securely vaulted for environment: [${updated.environment.toUpperCase()}]. Security policy enforced: WITHDRAWALS_DISABLED. Plaintext secrets purged from storage.`,
+      message: `Bitget credentials are held in browser memory and sent to the app server for authenticated requests. No API key or session token is stored in localStorage.`,
       hmacSignatureTruncated: 'HMAC_KEY_ROTATED'
     });
     this.pingConnection();
@@ -787,6 +793,7 @@ class BitgetService {
 
   public clearCredentials(): void {
     memoryVault.clearSessionCredentials();
+    this.serverSessionToken = '';
     localStorage.removeItem(STORAGE_KEYS.CREDENTIALS);
     this.addLog({
       level: 'warning',
@@ -1186,13 +1193,13 @@ class BitgetService {
     const ticker = gem.ticker;
     // 1. Update orders list
     const orders = this.getOrders();
-    const updatedOrders = [order, ...orders];
+    const updatedOrders = [{ ...order, isRealAccount: isReal }, ...orders];
     localStorage.setItem(STORAGE_KEYS.ORDERS, JSON.stringify(updatedOrders));
 
     // 2. Refresh live balances or update local representation
     if (isReal) {
       this.fetchLiveAccountSummary();
-    } else {
+    } else if (order.status === 'filled') {
       const balances = this.getBalances();
       const updatedBalances = balances.map(b => {
         if (b.coin === 'USDT') {
@@ -1249,9 +1256,10 @@ class BitgetService {
     }
 
     // 4. Add audit log
+    const isFilled = order.status === 'filled';
     this.addLog({
-      level: 'success',
-      message: `[BITGET ${isReal ? 'REAL ORDER' : 'SANDBOX ORDER'} EXECUTED] Bought ${size} $${ticker} @ $${price} ($${totalUsd.toFixed(2)} USDT). Protections: SL $${order.stopLossPrice} | TP1 $${order.takeProfitPrice} | TP2 $${order.takeProfit2Price}.`,
+      level: isFilled ? 'success' : 'info',
+      message: `[BITGET ${isReal ? 'REAL' : 'PAPER'} ORDER ${isFilled ? 'FILLED' : order.status.toUpperCase()}] ${isFilled ? 'Bought' : 'Submitted'} ${size} $${ticker} @ $${price} ($${totalUsd.toFixed(2)} USDT). Protections: SL $${order.stopLossPrice} | TP1 $${order.takeProfitPrice} | TP2 $${order.takeProfit2Price}.`,
       symbol: order.symbol,
       hmacSignatureTruncated: `HMAC_ORD_${order.clientOid.slice(-8)}`
     });
@@ -1263,34 +1271,57 @@ class BitgetService {
     const validated = interceptAndSanitizeCancelOrderPayload(orderId, symbol);
     const cleanId = validated.success && validated.sanitizedPayload ? validated.sanitizedPayload.orderId : orderId;
     const cleanSymbol = validated.success && validated.sanitizedPayload ? validated.sanitizedPayload.symbol : symbol;
+    const orders = this.getOrders();
+    const localOrder = orders.find((order) => order.id === cleanId || order.id === orderId);
+    const creds = this.getCredentials();
+    const requiresServerConfirmation = Boolean(localOrder?.isRealAccount || this.isRealAccountActive || creds.isConfigured);
 
-    try {
-      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
-      const creds = this.getCredentials();
-      if (creds.sessionToken) headers['x-bitget-session-token'] = creds.sessionToken;
-      const firebaseIdToken = await getFirebaseIdToken();
-      if (firebaseIdToken) headers['Authorization'] = `Bearer ${firebaseIdToken}`;
+    if (requiresServerConfirmation) {
+      try {
+        const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+        if (creds.sessionToken) headers['x-bitget-session-token'] = creds.sessionToken;
+        const firebaseIdToken = await getFirebaseIdToken();
+        if (firebaseIdToken) headers['Authorization'] = `Bearer ${firebaseIdToken}`;
 
-      await fetch('/api/bitget/cancel-order', {
-        method: 'POST',
-        headers,
-        body: JSON.stringify({ orderId: cleanId, symbol: cleanSymbol })
-      });
-    } catch {
-      // Non-blocking
+        const response = await fetch('/api/bitget/cancel-order', {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({ orderId: cleanId, symbol: cleanSymbol })
+        });
+        const result = await response.json().catch(() => null);
+        if (!response.ok || result?.success !== true) {
+          this.addLog({
+            level: 'error',
+            message: result?.error || 'Cancellation was not confirmed; order status was left unchanged.'
+          });
+          return;
+        }
+        if (result.isRealAccount && (result.confirmed !== true || result.status !== 'cancelled')) {
+          this.addLog({
+            level: 'warning',
+            message: `Cancellation request for #${cleanId} was accepted but not confirmed; reconcile the exchange order before treating it as cancelled.`
+          });
+          return;
+        }
+      } catch {
+        this.addLog({
+          level: 'error',
+          message: 'Cancellation could not be confirmed; order status was left unchanged.'
+        });
+        return;
+      }
     }
 
-    const orders = this.getOrders();
-    const updated = orders.map(o => {
-      if (o.id === cleanId || o.id === orderId) {
-        return { ...o, status: 'cancelled' as const };
+    const updated = orders.map((order) => {
+      if (order.id === cleanId || order.id === orderId) {
+        return { ...order, status: 'cancelled' as const };
       }
-      return o;
+      return order;
     });
     localStorage.setItem(STORAGE_KEYS.ORDERS, JSON.stringify(updated));
     this.addLog({
       level: 'warning',
-      message: `Order #${cleanId} cancelled by operator.`
+      message: `Paper order #${cleanId} marked cancelled locally.`
     });
     this.notify();
   }

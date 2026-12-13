@@ -102,44 +102,7 @@ export async function signBitget(
     }
   }
 
-  // Fallback to Node.js 'crypto' module if WebCrypto subtle is unavailable
-  try {
-    const nodeCrypto = await import('crypto');
-    return nodeCrypto
-      .createHmac('sha256', secretKey)
-      .update(prehash)
-      .digest('base64');
-  } catch (err) {
-    throw new Error('HMAC-SHA256 signing engine is unavailable in the current runtime.');
-  }
-}
-
-/**
- * Synchronous sign helper for Node.js environments
- */
-export function signBitgetSync(
-  method: HttpMethod,
-  path: string,
-  timestamp: number | string,
-  queryString: string,
-  body: string,
-  secretKey: string
-): string {
-  const timestampNum = typeof timestamp === 'string' ? parseInt(timestamp, 10) : timestamp;
-  validateTimestampSkew(timestampNum, 30000);
-
-  const prehash = buildBitgetPrehash(timestamp, method, path, queryString, body);
-
-  try {
-    // eslint-disable-next-line @typescript-eslint/no-var-requires
-    const nodeCrypto = require('crypto');
-    return nodeCrypto
-      .createHmac('sha256', secretKey)
-      .update(prehash)
-      .digest('base64');
-  } catch {
-    throw new Error('signBitgetSync is only supported in Node.js runtime environments. Use async signBitget in browser.');
-  }
+  throw new Error('WebCrypto is unavailable. Use this signer in a secure browser context.');
 }
 
 /**
@@ -157,6 +120,10 @@ export async function bitgetFetch(
   body?: Record<string, any>,
   opts?: BitgetFetchOptions
 ) {
+  if (method !== 'GET') {
+    throw new Error('LIVE_TRADING_DISABLED: Browser-side exchange mutations are disabled.');
+  }
+
   // Emergency Kill Switch Guard: immediately blocks outbound execution if engaged
   killSwitch.assertTradingAllowed();
 

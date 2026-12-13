@@ -47,6 +47,7 @@ async function createHmacSha256Base64(message: string, secretKey: string): Promi
 
 async function verifyFirebaseUserAndRiskState(authHeader: string | null): Promise<{
   uid: string;
+  email: string;
   killSwitchEngaged: boolean;
   circuitBreakerTripped: boolean;
 } | null> {
@@ -61,30 +62,40 @@ async function verifyFirebaseUserAndRiskState(authHeader: string | null): Promis
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ idToken: token }),
+      signal: AbortSignal.timeout(5000),
     }
   );
   if (!lookupRes.ok) return null;
   const lookupJson = (await lookupRes.json()) as {
-    users?: Array<{ localId?: string; emailVerified?: boolean }>;
+    users?: Array<{ localId?: string; email?: string; emailVerified?: boolean }>;
   };
   const user = lookupJson?.users?.[0];
   if (!user?.localId || user.emailVerified !== true) return null;
 
   // Authoritative per-user Kill Switch & Drawdown check from Firestore
-  let killSwitchEngaged = false;
-  let circuitBreakerTripped = false;
   const dbId = encodeURIComponent(firebaseConfig.firestoreDatabaseId || '(default)');
   const riskUrl = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(firebaseConfig.projectId)}/databases/${dbId}/documents/users/${encodeURIComponent(user.localId)}/risk_controls/state`;
   const riskRes = await fetch(riskUrl, {
     headers: { Authorization: `Bearer ${token}`, Accept: 'application/json' },
+    signal: AbortSignal.timeout(5000),
   });
-  if (riskRes.ok) {
-    const doc = (await riskRes.json()) as { fields?: Record<string, any> };
-    killSwitchEngaged = Boolean(doc.fields?.killSwitchEngaged?.booleanValue);
-    circuitBreakerTripped = Boolean(doc.fields?.circuitBreakerTripped?.booleanValue);
-  }
+  if (!riskRes.ok) return null;
 
-  return { uid: user.localId, killSwitchEngaged, circuitBreakerTripped };
+  const doc = (await riskRes.json()) as { fields?: Record<string, any> };
+  const fields = doc.fields;
+  if (
+    !fields ||
+    fields.userId?.stringValue !== user.localId ||
+    typeof fields.killSwitchEngaged?.booleanValue !== 'boolean' ||
+    typeof fields.circuitBreakerTripped?.booleanValue !== 'boolean'
+  ) return null;
+
+  return {
+    uid: user.localId,
+    email: String(user.email || '').toLowerCase(),
+    killSwitchEngaged: fields.killSwitchEngaged.booleanValue,
+    circuitBreakerTripped: fields.circuitBreakerTripped.booleanValue,
+  };
 }
 
 export default async function handler(req: Request): Promise<Response> {
@@ -129,6 +140,13 @@ export default async function handler(req: Request): Promise<Response> {
     }
 
     const isTradeMutation = endpoint === '/api/v2/spot/trade/place-order';
+    const isCancellationMutation = endpoint === '/api/v2/spot/trade/cancel-order';
+    if ((isTradeMutation || isCancellationMutation) && upperMethod !== 'POST') {
+      return new Response(JSON.stringify({ error: 'INVALID_HTTP_METHOD' }), {
+        status: 405,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }
     if (isTradeMutation) {
       if (verifiedUser.killSwitchEngaged || req.headers.get('x-kill-switch-engaged') === 'true') {
         return new Response(
@@ -157,11 +175,23 @@ export default async function handler(req: Request): Promise<Response> {
           { status: 400, headers: { 'Content-Type': 'application/json' } }
         );
       }
+      return new Response(JSON.stringify({
+        code: 'TRUSTED_RISK_STORE_REQUIRED',
+        msg: 'Live orders are disabled because current Firestore risk controls are editable by the signed-in user. No exchange request was sent.',
+      }), { status: 503, headers: { 'Content-Type': 'application/json' } });
+    }
+    if (isCancellationMutation) {
+      return new Response(JSON.stringify({
+        code: 'TRUSTED_RISK_STORE_REQUIRED',
+        msg: 'Live order cancellation is disabled because this deployment has no server-owned risk and execution service. No exchange request was sent.',
+      }), { status: 503, headers: { 'Content-Type': 'application/json' } });
     }
 
-    const apiKey = credentials?.apiKey || process.env.BITGET_API_KEY;
-    const secretKey = credentials?.secretKey || process.env.BITGET_SECRET_KEY;
-    const passphrase = credentials?.passphrase || process.env.BITGET_PASSPHRASE;
+    const adminEmails = new Set(['thengigidavid@gmail.com', 'dnncodes@gmail.com']);
+    const mayUseServerCredentials = adminEmails.has(verifiedUser.email);
+    const apiKey = credentials?.apiKey || (mayUseServerCredentials ? process.env.BITGET_API_KEY : '');
+    const secretKey = credentials?.secretKey || (mayUseServerCredentials ? process.env.BITGET_SECRET_KEY : '');
+    const passphrase = credentials?.passphrase || (mayUseServerCredentials ? process.env.BITGET_PASSPHRASE : '');
 
     if (!apiKey || !secretKey || !passphrase) {
       return new Response(
@@ -191,9 +221,19 @@ export default async function handler(req: Request): Promise<Response> {
         locale: 'en-US',
       },
       body: upperMethod !== 'GET' && bodyStr ? bodyStr : undefined,
+      signal: AbortSignal.timeout(8000),
     });
 
-    const responseData = await upstreamRes.json();
+    const responseText = await upstreamRes.text();
+    let responseData: unknown;
+    try {
+      responseData = JSON.parse(responseText);
+    } catch {
+      return new Response(JSON.stringify({ error: 'BITGET_INVALID_RESPONSE', status: upstreamRes.status }), {
+        status: 502,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }
     return new Response(JSON.stringify(responseData), {
       status: upstreamRes.status,
       headers: {

@@ -86,7 +86,8 @@ export const TLDRBroadcast: React.FC<TLDRBroadcastProps> = ({
           : 'text-red-400';
 
   const statusLabel = stale ? 'STALE (TTL EXPIRED)' : snapshot.status;
-  const canExecute = !stale && snapshot.status === 'QUALIFIED';
+  const isLiveExecutionEnabled = false;
+  const canExecute = isLiveExecutionEnabled && !stale && snapshot.status === 'QUALIFIED';
 
   return (
     <section className="bg-[#11151C] border border-[#232A35] p-5 space-y-4">
@@ -127,10 +128,11 @@ export const TLDRBroadcast: React.FC<TLDRBroadcastProps> = ({
               id="btn-open-bitget-sniper-from-tg"
               onClick={() => onExecuteOnBitget(snapshot, cleanRecord.clientOid)}
               disabled={!canExecute}
+              title={canExecute ? undefined : 'Live execution is disabled until a trusted server-side risk and execution service is configured.'}
               className="px-3.5 py-2 bg-emerald-600 hover:bg-emerald-500 disabled:opacity-40 disabled:cursor-not-allowed text-white font-semibold text-xs inline-flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
             >
               <Zap className="w-3.5 h-3.5" />
-              <span>Execute on Bitget</span>
+              <span>{canExecute ? 'Execute on Bitget' : 'Live orders disabled'}</span>
             </button>
           )}
 

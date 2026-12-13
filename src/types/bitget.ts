@@ -48,6 +48,7 @@ export interface BitgetOrder {
   size: number;
   totalUsd: number;
   status: 'filled' | 'open' | 'cancelled' | 'rejected';
+  isRealAccount?: boolean;
   stopLossPrice?: number;
   takeProfitPrice?: number;
   takeProfit2Price?: number;

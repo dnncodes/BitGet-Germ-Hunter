@@ -25,7 +25,7 @@ import {
   getGoPlusCredentials,
   resolveGoPlusChainId,
 } from "./src/server/goPlusService";
-import { authenticateExpressRequest } from "./src/server/firebaseAuthGuard";
+import { authenticateExpressRequest, VerifiedFirebaseUser } from "./src/server/firebaseAuthGuard";
 import {
   claimClientOidIdempotency,
   evaluateUserExecutionGate,
@@ -1003,43 +1003,12 @@ app.get("/api/whale-feed/all", createRateLimiter(60, 60000), async (req, res) =>
   }
 });
 
-// Cryptographic Security Gateway: Parameter Mutation & Integrity Verification Endpoint
-app.post("/api/security/commit-parameters", createRateLimiter(30, 60000), async (req, res) => {
-  const authHeader = (req.headers["x-security-session-token"] as string) || req.body?.sessionToken || "";
-  const signature = (req.headers["x-parameter-signature"] as string) || req.body?.signature || "";
-  const timestamp = parseInt((req.headers["x-request-timestamp"] as string) || req.body?.timestamp || "0", 10);
-  const { parameters, parameterCategory } = req.body || {};
-
-  // 1. Enforce Replay Attack Protection (< 60 second drift)
-  const now = Date.now();
-  if (timestamp && Math.abs(now - timestamp) > 60000) {
-    return res.status(403).json({
-      success: false,
-      code: "REPLAY_ATTACK_DETECTED",
-      error: "Cryptographic timestamp expired (>60s delta). Parameter modification rejected."
-    });
-  }
-
-  // 2. Validate Session Token
-  if (!authHeader || authHeader.length < 8) {
-    return res.status(401).json({
-      success: false,
-      code: "UNAUTHORIZED_GATEWAY_ACCESS",
-      error: "Authentication Gateway Locked: Biometric (Fingerprint / Face ID), 2FA TOTP, or Master Password verification required before modifying parameters."
-    });
-  }
-
-  // 3. Cryptographically hash parameters to compute receipt digest
-  const paramString = JSON.stringify(parameters || {});
-  const cryptoHash = crypto.createHash("sha256").update(`${authHeader}:${paramString}:${timestamp || now}`).digest("hex");
-
-  res.json({
-    success: true,
-    code: "PARAMETERS_COMMITTED_SECURELY",
-    message: "Security Gateway: Parameters verified and committed with tamper-proof cryptographic audit receipt.",
-    auditDigest: `0x${cryptoHash}`,
-    category: parameterCategory || "TRADING_AND_RISK_PARAMETERS",
-    committedAt: now
+// Parameter audit persistence is not configured; never return a synthetic "committed" receipt.
+app.post("/api/security/commit-parameters", createRateLimiter(30, 60000), (_req, res) => {
+  return res.status(503).json({
+    success: false,
+    code: "AUDIT_PERSISTENCE_UNAVAILABLE",
+    error: "Parameter audit commits are disabled until durable, server-verified storage is configured.",
   });
 });
 
@@ -1688,6 +1657,7 @@ function getDailyRiskState(): DailyRiskTracker {
 
 // Server-Side Volatile Session Vault for Bitget API Credentials (In-Memory Only)
 interface ServerSessionCredential {
+  userId: string;
   apiKey: string;
   secretKey: string;
   passphrase: string;
@@ -1808,7 +1778,7 @@ function classifyBitgetError(bitgetCode: string, bitgetMsg: string): { category:
 }
 
 // Bitget Server-Side Safe Credential Resolver (Env Secrets First -> Headers -> Server Session Vault -> Request Fallback)
-function getBitgetCredentials(reqOrBody?: any, reqHeaderToken?: string) {
+function getBitgetCredentials(reqOrBody?: any, reqHeaderToken?: string, verifiedUser?: VerifiedFirebaseUser) {
   // 1. Check direct headers provided in request
   const headerKey = cleanCredential(reqOrBody?.headers?.["x-bitget-api-key"]);
   const headerSecret = cleanCredential(reqOrBody?.headers?.["x-bitget-secret-key"]);
@@ -1834,8 +1804,11 @@ function getBitgetCredentials(reqOrBody?: any, reqHeaderToken?: string) {
     reqOrBody?.body?.sessionToken
   );
 
-  if (sessionToken && serverSessionVault.has(sessionToken)) {
+  if (sessionToken && verifiedUser && serverSessionVault.has(sessionToken)) {
     const session = serverSessionVault.get(sessionToken)!;
+    if (session.userId !== verifiedUser.uid) {
+      return { apiKey: "", secretKey: "", passphrase: "", isConfigured: false, source: "NONE" as const, maskedKey: "" };
+    }
     session.lastUsedAt = Date.now();
     return {
       apiKey: cleanCredential(session.apiKey),
@@ -1853,7 +1826,7 @@ function getBitgetCredentials(reqOrBody?: any, reqHeaderToken?: string) {
   const envSecret = cleanCredential(process.env.BITGET_SECRET_KEY);
   const envPass = cleanPassphrase(process.env.BITGET_PASSPHRASE);
 
-  if (envKey && envSecret && envPass) {
+  if (envKey && envSecret && envPass && verifiedUser?.isAdmin) {
     return {
       apiKey: envKey,
       secretKey: envSecret,
@@ -1880,22 +1853,7 @@ function getBitgetCredentials(reqOrBody?: any, reqHeaderToken?: string) {
     };
   }
 
-  // 5. Check if any active session in serverSessionVault exists
-  if (serverSessionVault.size > 0) {
-    const latest = Array.from(serverSessionVault.values()).sort((a, b) => b.lastUsedAt - a.lastUsedAt)[0];
-    if (latest && latest.apiKey && latest.secretKey && latest.passphrase) {
-      return {
-        apiKey: cleanCredential(latest.apiKey),
-        secretKey: cleanCredential(latest.secretKey),
-        passphrase: cleanPassphrase(latest.passphrase),
-        isConfigured: true,
-        source: "SERVER_IN_MEMORY_SESSION_VAULT" as const,
-        maskedKey: latest.maskedKey,
-        sessionToken: latest.sessionToken
-      };
-    }
-  }
-
+  // Server sessions are only usable with the owner's explicit session token.
   return {
     apiKey: "",
     secretKey: "",
@@ -2138,8 +2096,8 @@ async function executeBitgetRequest(options: {
     ...(method === "POST" && body ? { body: bodyStr } : {})
   };
 
-  // Resilient Execution: Exponential backoff on rate limits (429) or transient 5xx exchange errors
-  const maxRetries = 3;
+  // Never retry mutations: a timeout after a POST can mean the exchange accepted the order.
+  const maxRetries = method === "GET" ? 3 : 1;
   let lastError: any = null;
 
   for (let attempt = 0; attempt < maxRetries; attempt++) {
@@ -2212,8 +2170,8 @@ app.get("/api/bitget/status", async (req, res) => {
       securityPolicy: {
         hmacAlgo: "HMAC-SHA256 (Base64)",
         withdrawalEnforcement: "HARD_BLOCKED (Zero-Withdrawal Scope)",
-        ipWhitelistGuard: "ENFORCED",
-        oracleSanityGuard: "ACTIVE (Max 2.0% Deviation)"
+        ipWhitelistGuard: "NOT_VERIFIED",
+        oracleSanityGuard: "ACTIVE (Max 3.0% Deviation)"
       }
     });
   } catch (err: any) {
@@ -2228,7 +2186,9 @@ app.get("/api/bitget/status", async (req, res) => {
 });
 
 // Bitget In-Memory Secure Session Registration Endpoint
-app.post("/api/bitget/session", createRateLimiter(15, 60000), (req, res) => {
+app.post("/api/bitget/session", createRateLimiter(15, 60000), async (req, res) => {
+  const verifiedUser = await authenticateExpressRequest(req);
+  if (!verifiedUser) return res.status(401).json({ success: false, code: "FIREBASE_AUTH_REQUIRED", error: "Sign in before saving exchange credentials." });
   const { apiKey, secretKey, passphrase } = req.body || {};
 
   if (!apiKey || !secretKey || !passphrase) {
@@ -2254,6 +2214,7 @@ app.post("/api/bitget/session", createRateLimiter(15, 60000), (req, res) => {
   const maskedKey = `${cleanKey.slice(0, 4)}...${cleanKey.slice(-4)}`;
 
   serverSessionVault.set(sessionToken, {
+    userId: verifiedUser.uid,
     apiKey: cleanKey,
     secretKey: cleanSecret,
     passphrase: cleanPass,
@@ -2273,12 +2234,13 @@ app.post("/api/bitget/session", createRateLimiter(15, 60000), (req, res) => {
 });
 
 // Bitget Disconnect Session Endpoint
-app.post("/api/bitget/disconnect", (req, res) => {
-  const sessionToken = (req.headers["x-bitget-session-token"] as string) || req.body?.sessionToken;
-  if (sessionToken && serverSessionVault.has(sessionToken)) {
-    serverSessionVault.delete(sessionToken);
+app.post("/api/bitget/disconnect", async (req, res) => {
+  const verifiedUser = await authenticateExpressRequest(req);
+  if (!verifiedUser) return res.status(401).json({ success: false, code: "FIREBASE_AUTH_REQUIRED" });
+  for (const [sessionToken, session] of serverSessionVault.entries()) {
+    if (session.userId === verifiedUser.uid) serverSessionVault.delete(sessionToken);
   }
-  return res.json({ success: true, message: "Bitget session disconnected and flushed from vault." });
+  return res.json({ success: true, message: "Owned Bitget sessions disconnected." });
 });
 
 // Bitget Robust Diagnostic Handshake Endpoint (Validates Read-Only permissions first)
@@ -2442,8 +2404,10 @@ app.post("/api/bitget/diagnostic", createRateLimiter(20, 60000), async (req, res
 
 // Bitget Credentials & Permissions Verifier with Live Asset Retrieval
 app.post("/api/bitget/verify", createRateLimiter(15, 60000), async (req, res) => {
+  const verifiedUser = await authenticateExpressRequest(req);
+  if (!verifiedUser) return res.status(401).json({ success: false, code: "FIREBASE_AUTH_REQUIRED", error: "Sign in before verifying or saving exchange credentials." });
   const sessionTokenHeader = (req.headers["x-bitget-session-token"] as string) || "";
-  const creds = getBitgetCredentials(req.body || req, sessionTokenHeader);
+  const creds = getBitgetCredentials(req.body || req, sessionTokenHeader, verifiedUser);
 
   if (!creds.isConfigured || !creds.apiKey || !creds.secretKey || !creds.passphrase) {
     return res.status(400).json({
@@ -2542,6 +2506,7 @@ app.post("/api/bitget/verify", createRateLimiter(15, 60000), async (req, res) =>
       if (!sessionToken && creds.apiKey && creds.secretKey && creds.passphrase) {
         sessionToken = `bg_sess_${Date.now().toString(36)}_${crypto.randomBytes(16).toString("hex")}`;
         serverSessionVault.set(sessionToken, {
+          userId: verifiedUser.uid,
           apiKey: creds.apiKey,
           secretKey: creds.secretKey,
           passphrase: creds.passphrase,
@@ -2997,9 +2962,13 @@ app.get("/api/risk/controls", createRateLimiter(60, 60000), async (req, res) => 
       error: "Sign in with Google/Firebase to load per-user Kill Switch and drawdown controls.",
     });
   }
-  const state = await loadUserRiskControlState(user);
-  const gate = evaluateUserExecutionGate(state);
-  return res.json({ success: true, state, gate });
+  try {
+    const state = await loadUserRiskControlState(user);
+    const gate = evaluateUserExecutionGate(state);
+    return res.json({ success: true, state, gate });
+  } catch {
+    return res.status(503).json({ success: false, code: "RISK_STATE_UNAVAILABLE", error: "Authoritative risk controls are temporarily unavailable." });
+  }
 });
 
 app.post("/api/risk/controls", createRateLimiter(30, 60000), async (req, res) => {
@@ -3015,9 +2984,16 @@ app.post("/api/risk/controls", createRateLimiter(30, 60000), async (req, res) =>
   if (!parsed.success) {
     return res.status(400).json({ success: false, error: "Invalid risk control parameters." });
   }
-  const { state, persistedToFirestore } = await saveUserRiskControlState(user, parsed.data);
-  const gate = evaluateUserExecutionGate(state);
-  return res.json({ success: true, persistedToFirestore, state, gate });
+  try {
+    const { state, persistedToFirestore } = await saveUserRiskControlState(user, parsed.data);
+    if (!persistedToFirestore) {
+      return res.status(503).json({ success: false, code: "RISK_STATE_NOT_PERSISTED", error: "Risk controls were not saved; trading remains unavailable." });
+    }
+    const gate = evaluateUserExecutionGate(state);
+    return res.json({ success: true, persistedToFirestore, state, gate });
+  } catch {
+    return res.status(503).json({ success: false, code: "RISK_STATE_UNAVAILABLE", error: "Risk controls could not be read or saved." });
+  }
 });
 
 // Bitget Order Placement Endpoint with Per-User Firestore Kill Switch, Drawdown Breaker & Atomic clientOid Idempotency
@@ -3043,7 +3019,6 @@ app.post("/api/bitget/order", createRateLimiter(30, 60000), async (req, res) => 
     clientOid: requestedClientOid,
     runId,
     tokenId,
-    equityUsd,
   } = req.body || {};
 
   // 1. STRICT INPUT VALIDATION
@@ -3062,19 +3037,22 @@ app.post("/api/bitget/order", createRateLimiter(30, 60000), async (req, res) => 
     return res.status(400).json({ success: false, error: "INVALID_ORDER_TYPE: Order type must be 'limit' or 'market'." });
   }
 
-  const parsedSize = parseFloat(String(size || "0"));
-  if (isNaN(parsedSize) || !isFinite(parsedSize) || parsedSize <= 0) {
+  const parsedSize = Number(size);
+  if (!Number.isFinite(parsedSize) || parsedSize <= 0) {
     return res.status(400).json({ success: false, error: "INVALID_SIZE: Order size must be a positive finite number." });
   }
 
-  const parsedPrice = price ? parseFloat(String(price)) : (normalizedOrderType === "market" ? 1 : 0);
-  if (normalizedOrderType === "limit" && (isNaN(parsedPrice) || !isFinite(parsedPrice) || parsedPrice <= 0)) {
-    return res.status(400).json({ success: false, error: "INVALID_PRICE: Limit orders require a valid positive finite price." });
+  const parsedPrice = price !== undefined && price !== null && price !== "" ? Number(price) : 0;
+  if (!Number.isFinite(parsedPrice) || parsedPrice < 0 || (normalizedOrderType === "limit" && parsedPrice <= 0) || (normalizedOrderType === "market" && parsedPrice <= 0)) {
+    return res.status(400).json({ success: false, error: "INVALID_PRICE: Provide a positive reference price; market orders will be repriced against the live exchange ticker." });
   }
 
-  const orderPrice = parsedPrice > 0 ? parsedPrice : 1;
+  let orderPrice = parsedPrice;
   const orderSize = parsedSize;
-  const totalOrderUsd = orderPrice * orderSize;
+  let totalOrderUsd = orderPrice * orderSize;
+  if (!Number.isFinite(totalOrderUsd) || totalOrderUsd <= 0) {
+    return res.status(400).json({ success: false, error: "INVALID_NOTIONAL: Order notional must be a positive finite amount." });
+  }
 
   const parsedSl = stopLossPrice ? parseFloat(String(stopLossPrice)) : undefined;
   const parsedTp = takeProfitPrice ? parseFloat(String(takeProfitPrice)) : undefined;
@@ -3092,16 +3070,9 @@ app.post("/api/bitget/order", createRateLimiter(30, 60000), async (req, res) => 
     return res.status(400).json({ success: false, error: "INVALID_BRACKET: Take profit price must be higher than the buy entry price." });
   }
 
-  // 2. HARD CEILING SECURITY CHECK: Max Single Order Cap
-  if (totalOrderUsd > MAX_SINGLE_ORDER_USD) {
-    return res.status(403).json({
-      success: false,
-      error: `FAT-FINGER PROTECTION: Order total ($${totalOrderUsd.toFixed(2)} USD) exceeds the maximum allowed security ceiling of $${MAX_SINGLE_ORDER_USD.toFixed(2)} USD per trade.`
-    });
-  }
-
+  // The final notional cap is checked after live market data has replaced caller estimates.
   const sessionTokenHeader = (req.headers["x-bitget-session-token"] as string) || "";
-  const creds = getBitgetCredentials(req.body, sessionTokenHeader);
+  const creds = getBitgetCredentials(req.body, sessionTokenHeader, verifiedUser);
 
   // Preserve caller's clientOid (sanitized) for deterministic idempotency; generate fallback only if absent
   const clientOid = sanitizeFirestoreDocId(
@@ -3110,29 +3081,33 @@ app.post("/api/bitget/order", createRateLimiter(30, 60000), async (req, res) => 
       : `gg_${sanitizedSymbol.toLowerCase().slice(0, 8)}_${Date.now().toString(36)}`
   );
 
-  // 3. PER-USER FIRESTORE KILL SWITCH + EQUITY DRAWDOWN + ATOMIC IDEMPOTENCY
-  if (verifiedUser) {
-    const userRisk = await loadUserRiskControlState(verifiedUser);
-    const gate = evaluateUserExecutionGate(userRisk, {
-      overrideEquityUsd: typeof equityUsd === "number" && equityUsd > 0 ? equityUsd : undefined,
+  // 3. PER-USER PERSISTED FIRESTORE KILL SWITCH + DRAWDOWN + ATOMIC IDEMPOTENCY
+  let userRisk: Awaited<ReturnType<typeof loadUserRiskControlState>>;
+  try {
+    userRisk = await loadUserRiskControlState(verifiedUser, { requirePersisted: true });
+  } catch {
+    return res.status(503).json({ success: false, code: "RISK_STATE_UNAVAILABLE", error: "Live orders are disabled until persisted risk controls are available." });
+  }
+  if (!(userRisk.equityBaselineUsd > 0)) {
+    return res.status(403).json({ success: false, code: "EQUITY_BASELINE_REQUIRED", error: "Set a positive persisted account-equity baseline before live orders." });
+  }
+  const gate = evaluateUserExecutionGate(userRisk);
+  if (!gate.allowed) {
+    return res.status(403).json({
+      success: false,
+      code: gate.code,
+      error: gate.reason,
+      riskState: userRisk,
     });
-    if (!gate.allowed) {
-      return res.status(403).json({
-        success: false,
-        code: gate.code,
-        error: gate.reason,
-        riskState: userRisk,
-      });
-    }
+  }
 
-    const alreadyUsed = await hasCommittedClientOid(verifiedUser, clientOid);
-    if (alreadyUsed) {
-      return res.status(409).json({
-        success: false,
-        code: "DUPLICATE_CLIENT_OID",
-        error: `IDEMPOTENCY BLOCK: Order clientOid '${clientOid}' was already committed for this account.`,
-      });
-    }
+  const alreadyUsed = await hasCommittedClientOid(verifiedUser, clientOid);
+  if (alreadyUsed) {
+    return res.status(409).json({
+      success: false,
+      code: "DUPLICATE_CLIENT_OID",
+      error: `IDEMPOTENCY BLOCK: Order clientOid '${clientOid}' was already committed for this account.`,
+    });
   }
 
   const risk = getDailyRiskState();
@@ -3144,40 +3119,61 @@ app.post("/api/bitget/order", createRateLimiter(30, 60000), async (req, res) => 
     });
   }
 
-  // If credentials are configured (via server env or verified payload), dispatch to Bitget REST API V2
+  // Firestore risk fields are caller-writable and cannot serve as independent enforcement authority.
+  // Keep live trading disabled until a server-owned risk store and execution service are configured.
+  if (creds.isConfigured && verifiedUser) {
+    return res.status(503).json({
+      success: false,
+      code: "TRUSTED_RISK_STORE_REQUIRED",
+      error: "Live orders are disabled: current Firestore risk controls are editable by the signed-in user and cannot independently enforce trading limits. No exchange order was sent.",
+    });
+  }
+
+  // If no live credentials are configured, this path is a paper-only receipt.
   if (creds.isConfigured && verifiedUser) {
     try {
-      // 4. LIVE BITGET SYMBOL PRECISION, LISTING & ORACLE PRICE SANITY GUARD
-      let pricePrecision = 4;
-      let quantityPrecision = 2;
+      // 4. Live exchange metadata is mandatory; client estimates never set market-order notional.
+      let snap: Awaited<ReturnType<typeof getSpotMarketsSnapshot>>;
       try {
-        const snap = await getSpotMarketsSnapshot();
-        const bgMeta = snap.marketsBySymbol.get(sanitizedSymbol);
-        if (bgMeta) {
-          pricePrecision = bgMeta.pricePrecision;
-          quantityPrecision = bgMeta.quantityPrecision;
-          if (bgMeta.status !== "online" && bgMeta.status !== "gray") {
-            return res.status(400).json({
-              success: false,
-              error: `PAIR_UNAVAILABLE: ${sanitizedSymbol} status on Bitget Spot is '${bgMeta.status}'.`
-            });
-          }
-          if (totalOrderUsd < bgMeta.minTradeUSDT) {
-            return res.status(400).json({
-              success: false,
-              error: `MIN_NOTIONAL: ${sanitizedSymbol} requires at least $${bgMeta.minTradeUSDT} USDT per order (requested $${totalOrderUsd.toFixed(2)}).`
-            });
-          }
-          const deviationPct = Math.abs((orderPrice - bgMeta.lastPr) / bgMeta.lastPr) * 100;
-          if (deviationPct > 3.0) {
-            return res.status(400).json({
-              success: false,
-              error: `ORACLE SANITY GUARD: Order price ($${orderPrice}) deviates ${deviationPct.toFixed(2)}% from live Bitget market price ($${bgMeta.lastPr}). Order rejected to protect against slippage.`
-            });
-          }
-        }
+        snap = await getSpotMarketsSnapshot();
       } catch {
-        // Non-blocking market snapshot check
+        return res.status(503).json({ success: false, code: "MARKET_DATA_UNAVAILABLE", error: "Live order blocked because Bitget market data is unavailable." });
+      }
+      const bgMeta = snap.marketsBySymbol.get(sanitizedSymbol);
+      if (!bgMeta || !Number.isFinite(bgMeta.lastPr) || bgMeta.lastPr <= 0) {
+        return res.status(503).json({ success: false, code: "MARKET_DATA_UNAVAILABLE", error: `No current verified Bitget ticker is available for ${sanitizedSymbol}.` });
+      }
+      const pricePrecision = bgMeta.pricePrecision;
+      const quantityPrecision = bgMeta.quantityPrecision;
+      if (bgMeta.status !== "online" && bgMeta.status !== "gray") {
+        return res.status(400).json({ success: false, error: `PAIR_UNAVAILABLE: ${sanitizedSymbol} status on Bitget Spot is '${bgMeta.status}'.` });
+      }
+      if (normalizedOrderType === "market") {
+        orderPrice = bgMeta.lastPr;
+        totalOrderUsd = orderPrice * orderSize;
+      } else {
+        const deviationPct = Math.abs((orderPrice - bgMeta.lastPr) / bgMeta.lastPr) * 100;
+        if (deviationPct > 3.0) {
+          return res.status(400).json({
+            success: false,
+            error: `ORACLE SANITY GUARD: Order price ($${orderPrice}) deviates ${deviationPct.toFixed(2)}% from live Bitget market price ($${bgMeta.lastPr}).`
+          });
+        }
+      }
+      if (!Number.isFinite(totalOrderUsd) || totalOrderUsd > MAX_SINGLE_ORDER_USD) {
+        return res.status(403).json({ success: false, code: "MAX_ORDER_NOTIONAL", error: `Order notional exceeds the $${MAX_SINGLE_ORDER_USD.toFixed(2)} USD live-order limit.` });
+      }
+      if (totalOrderUsd < bgMeta.minTradeUSDT) {
+        return res.status(400).json({
+          success: false,
+          error: `MIN_NOTIONAL: ${sanitizedSymbol} requires at least $${bgMeta.minTradeUSDT} USDT per order (requested $${totalOrderUsd.toFixed(2)}).`
+        });
+      }
+      if (normalizedSide === "buy" && parsedSl !== undefined && parsedSl >= orderPrice) {
+        return res.status(400).json({ success: false, error: "INVALID_BRACKET: Stop loss must be below the verified buy entry price." });
+      }
+      if (normalizedSide === "buy" && parsedTp !== undefined && parsedTp <= orderPrice) {
+        return res.status(400).json({ success: false, error: "INVALID_BRACKET: Take profit must be above the verified buy entry price." });
       }
 
       // 5. ATOMICALLY CLAIM clientOid IN FIRESTORE BEFORE DISPATCHING TO EXCHANGE
@@ -3191,12 +3187,15 @@ app.post("/api/bitget/order", createRateLimiter(30, 60000), async (req, res) => 
         status: "PENDING",
         orderId: "",
       });
-      if (!claim.claimed || claim.duplicate) {
+      if (claim.duplicate) {
         return res.status(409).json({
           success: false,
           code: "DUPLICATE_CLIENT_OID",
           error: `IDEMPOTENCY BLOCK: Order clientOid '${clientOid}' was already claimed in Firestore.`,
         });
+      }
+      if (!claim.claimed || !claim.persistedToFirestore) {
+        return res.status(503).json({ success: false, code: "IDEMPOTENCY_UNAVAILABLE", error: "Live order blocked because durable idempotency could not be confirmed." });
       }
 
       // 6. PREPARE STRICT SPOT ORDER PAYLOAD (rounded to exchange precision)
@@ -3236,9 +3235,9 @@ app.post("/api/bitget/order", createRateLimiter(30, 60000), async (req, res) => 
           success: true,
           isRealAccount: true,
           idempotencyPersisted: claim.persistedToFirestore,
-          message: "Real Bitget Spot Order placed successfully.",
+          message: "Bitget accepted the order request; fill status is not yet confirmed.",
           order: {
-            id: data.data?.orderId || `bg_ord_${Date.now()}`,
+            id: data.data?.orderId || clientOid,
             clientOid,
             symbol: sanitizedSymbol,
             side: normalizedSide,
@@ -3246,11 +3245,10 @@ app.post("/api/bitget/order", createRateLimiter(30, 60000), async (req, res) => 
             price: parsedPrice || orderPrice,
             size: orderSize,
             totalUsd: totalOrderUsd,
-            status: "filled",
+            status: "open",
             stopLossPrice: parsedSl,
             takeProfitPrice: parsedTp,
             timestamp: Date.now(),
-            filledAt: Date.now(),
             triggerReason,
           },
         });
@@ -3265,9 +3263,11 @@ app.post("/api/bitget/order", createRateLimiter(30, 60000), async (req, res) => 
       });
     } catch (e: any) {
       console.error("Bitget Live Order API Error:", e);
-      return res.status(500).json({
+      return res.status(502).json({
         success: false,
-        error: e.message || "Failed to execute order on Bitget exchange.",
+        code: "ORDER_OUTCOME_UNKNOWN",
+        clientOid,
+        error: "The exchange response was inconclusive. Do not resubmit with a new ID; reconcile this clientOid against Bitget order history.",
       });
     }
   }
@@ -3281,23 +3281,27 @@ app.post("/api/bitget/order", createRateLimiter(30, 60000), async (req, res) => 
       symbol: sanitizedSymbol,
       side: normalizedSide as "buy" | "sell",
       orderUsd: totalOrderUsd,
-      status: "EXECUTED",
-      orderId: `bg_ord_sim_${Date.now()}`,
+      status: "PENDING",
+      orderId: "",
     });
-    if (!claim.claimed || claim.duplicate) {
+    if (claim.duplicate) {
       return res.status(409).json({
         success: false,
         code: "DUPLICATE_CLIENT_OID",
         error: `IDEMPOTENCY BLOCK: Order clientOid '${clientOid}' was already committed for this account.`,
       });
     }
+    if (!claim.claimed || !claim.persistedToFirestore) {
+      return res.status(503).json({ success: false, code: "IDEMPOTENCY_UNAVAILABLE", error: "Order receipt was not stored; no order was executed." });
+    }
   }
 
   return res.json({
     success: true,
     isRealAccount: false,
+    message: "Paper order receipt only; no exchange order was sent.",
     order: {
-      id: `bg_ord_sim_${Date.now()}`,
+      id: `paper_${clientOid}`,
       clientOid,
       symbol: sanitizedSymbol,
       side: normalizedSide,
@@ -3305,11 +3309,10 @@ app.post("/api/bitget/order", createRateLimiter(30, 60000), async (req, res) => 
       price: orderPrice,
       size: orderSize,
       totalUsd: totalOrderUsd,
-      status: "filled",
+      status: "open",
       stopLossPrice: parsedSl,
       takeProfitPrice: parsedTp,
       timestamp: Date.now(),
-      filledAt: Date.now(),
       triggerReason,
     },
   });
@@ -3323,39 +3326,22 @@ app.post("/api/bitget/cancel-order", createRateLimiter(30, 60000), async (req, r
     return res.status(400).json({ success: false, error: "Missing required cancellation parameters (symbol, and orderId or clientOid)." });
   }
 
-  const sessionTokenHeader = (req.headers["x-bitget-session-token"] as string) || "";
-  const creds = getBitgetCredentials(req.body, sessionTokenHeader);
-  if (creds.isConfigured) {
-    const verifiedUser = await authenticateExpressRequest(req);
-    if (!verifiedUser) {
-      return res.status(401).json({ success: false, code: "FIREBASE_AUTH_REQUIRED", error: "Firebase authentication required to cancel live Bitget orders." });
-    }
+  const verifiedUser = await authenticateExpressRequest(req);
+  if (!verifiedUser) {
+    return res.status(401).json({ success: false, code: "FIREBASE_AUTH_REQUIRED", error: "Firebase authentication required to cancel orders." });
   }
+  const sessionTokenHeader = (req.headers["x-bitget-session-token"] as string) || "";
+  const creds = getBitgetCredentials(req.body, sessionTokenHeader, verifiedUser);
 
   if (!creds.isConfigured) {
     return res.json({ success: true, isRealAccount: false, message: "Paper order marked cancelled." });
   }
 
-  try {
-    const payload: Record<string, any> = { symbol: sanitizeSymbol(symbol) };
-    if (orderId) payload.orderId = String(orderId).slice(0, 64);
-    if (clientOid) payload.clientOid = sanitizeFirestoreDocId(clientOid);
-
-    const data = await executeBitgetRequest({
-      method: "POST",
-      path: "/api/v2/spot/trade/cancel-order",
-      body: payload,
-      credentials: creds,
-    });
-
-    if (data.code === "00000") {
-      return res.json({ success: true, isRealAccount: true, message: "Order cancelled on Bitget." });
-    }
-
-    return res.status(400).json({ success: false, error: data.msg || "Failed to cancel order." });
-  } catch (err: any) {
-    return res.status(500).json({ success: false, error: err.message });
-  }
+  return res.status(503).json({
+    success: false,
+    code: "TRUSTED_RISK_STORE_REQUIRED",
+    error: "Live order cancellation is disabled until a server-owned risk and execution service is configured. No exchange request was sent.",
+  });
 });
 
 // Telegram Bot Server-Side Diagnostic Endpoint (Zero Arbitrary URL SSRF, Zero Random Latency)
