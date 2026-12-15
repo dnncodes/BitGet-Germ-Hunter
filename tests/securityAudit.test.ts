@@ -8,15 +8,37 @@ import {
   parseGoPlusSecurityEntry,
 } from '../src/server/goPlusService';
 import {
+  claimClientOidIdempotency,
   createDefaultRiskControlState,
   evaluateUserExecutionGate,
+  loadUserRiskControlState,
   sanitizeFirestoreDocId,
 } from '../src/server/firestoreRiskStore';
+import bitgetProxyHandler from '../api/bitget/proxy';
+import { placeSpotOrder, cancelSpotOrder } from '../src/utils/bitgetSigner';
+import { securityGateway } from '../src/utils/securityGatewayService';
 import {
   buildSafeCsv,
   escapeCsvCell,
   sanitizeCsvFormulaValue,
 } from '../src/utils/csvSanitizer';
+
+test('browser-side Bitget helpers reject all live order mutations before any network dispatch', async () => {
+  const syntheticCredentials = {
+    apiKey: 'synthetic-api-key',
+    secretKey: 'synthetic-secret-key',
+    passphrase: 'synthetic-passphrase',
+  };
+
+  await assert.rejects(
+    placeSpotOrder(syntheticCredentials, 'BTCUSDT', 'BUY', 'MARKET', '0.001'),
+    /LIVE_TRADING_DISABLED/
+  );
+  await assert.rejects(
+    cancelSpotOrder(syntheticCredentials, 'BTCUSDT', 'synthetic-order'),
+    /LIVE_TRADING_DISABLED/
+  );
+});
 
 test('getGoPlusCredentials resolves canonical GOPLUS_API_KEY and GOPLUS_SECRET_KEY env vars', () => {
   const prevKey = process.env.GOPLUS_API_KEY;
@@ -187,6 +209,190 @@ test('evaluateUserExecutionGate enforces Kill Switch, combined realized+unrealiz
   });
   assert.equal(dupBlocked.allowed, false);
   assert.equal(dupBlocked.code, 'DUPLICATE_CLIENT_OID');
+});
+
+test('Edge Bitget proxy rejects orders when persisted Firestore risk controls are missing', async () => {
+  const originalFetch = globalThis.fetch;
+  let calls = 0;
+  globalThis.fetch = (async (input: RequestInfo | URL) => {
+    calls += 1;
+    if (String(input).includes('accounts:lookup')) {
+      return new Response(JSON.stringify({
+        users: [{ localId: 'synthetic_user', email: 'user@example.com', emailVerified: true }],
+      }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+    }
+    return new Response(JSON.stringify({ error: { status: 'NOT_FOUND' } }), { status: 404 });
+  }) as typeof fetch;
+
+  try {
+    const response = await bitgetProxyHandler(new Request('https://local.test/api/bitget/proxy', {
+      method: 'POST',
+      headers: { Authorization: 'Bearer synthetic-firebase-id-token-long-enough', 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        endpoint: '/api/v2/spot/trade/place-order',
+        method: 'POST',
+        body: { clientOid: 'synthetic-order' },
+        credentials: { apiKey: 'synthetic', secretKey: 'synthetic', passphrase: 'synthetic' },
+      }),
+    }));
+    assert.equal(response.status, 401);
+    assert.equal(calls, 2, 'must stop before making any Bitget request');
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('Edge Bitget proxy never dispatches live orders while user-writable risk controls remain', async () => {
+  const originalFetch = globalThis.fetch;
+  let calls = 0;
+  globalThis.fetch = (async (input: RequestInfo | URL) => {
+    calls += 1;
+    if (String(input).includes('accounts:lookup')) {
+      return new Response(JSON.stringify({
+        users: [{ localId: 'synthetic_user', email: 'user@example.com', emailVerified: true }],
+      }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+    }
+    return new Response(JSON.stringify({ fields: {
+      userId: { stringValue: 'synthetic_user' },
+      killSwitchEngaged: { booleanValue: false },
+      circuitBreakerTripped: { booleanValue: false },
+    } }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+  }) as typeof fetch;
+
+  try {
+    const response = await bitgetProxyHandler(new Request('https://local.test/api/bitget/proxy', {
+      method: 'POST',
+      headers: { Authorization: 'Bearer synthetic-firebase-id-token-long-enough', 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        endpoint: '/api/v2/spot/trade/place-order',
+        method: 'POST',
+        body: { clientOid: 'synthetic-order' },
+        credentials: { apiKey: 'synthetic', secretKey: 'synthetic', passphrase: 'synthetic' },
+      }),
+    }));
+    assert.equal(response.status, 503);
+    assert.equal(calls, 2, 'must not send the live order to Bitget');
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('Edge Bitget proxy blocks live order cancellation without a trusted execution service', async () => {
+  const originalFetch = globalThis.fetch;
+  let calls = 0;
+  globalThis.fetch = (async (input: RequestInfo | URL) => {
+    calls += 1;
+    if (String(input).includes('accounts:lookup')) {
+      return new Response(JSON.stringify({
+        users: [{ localId: 'synthetic_user', email: 'user@example.com', emailVerified: true }],
+      }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+    }
+    return new Response(JSON.stringify({ fields: {
+      userId: { stringValue: 'synthetic_user' },
+      killSwitchEngaged: { booleanValue: false },
+      circuitBreakerTripped: { booleanValue: false },
+    } }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+  }) as typeof fetch;
+
+  try {
+    const response = await bitgetProxyHandler(new Request('https://local.test/api/bitget/proxy', {
+      method: 'POST',
+      headers: { Authorization: 'Bearer synthetic-firebase-id-token-long-enough', 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        endpoint: '/api/v2/spot/trade/cancel-order',
+        method: 'POST',
+        body: { symbol: 'BTCUSDT', orderId: 'synthetic-order' },
+        credentials: { apiKey: 'synthetic', secretKey: 'synthetic', passphrase: 'synthetic' },
+      }),
+    }));
+    assert.equal(response.status, 503);
+    assert.equal(calls, 2, 'must stop before making any Bitget cancellation request');
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('risk state reads fail closed when Firestore is unavailable instead of returning an allowed default', async () => {
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = (async () => {
+    throw new Error('synthetic Firestore network outage');
+  }) as typeof fetch;
+
+  try {
+    await assert.rejects(
+      loadUserRiskControlState({
+        uid: `outage_${crypto.randomUUID()}`,
+        email: null,
+        emailVerified: true,
+        isAdmin: false,
+        rawToken: 'synthetic-firebase-token-long-enough',
+      }),
+      /risk state|Firestore/i
+    );
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('live-order risk reads reject a missing Firestore document instead of using a default state', async () => {
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = (async () => new Response('{}', { status: 404 })) as typeof fetch;
+
+  try {
+    await assert.rejects(
+      loadUserRiskControlState({
+        uid: `missing_${crypto.randomUUID()}`,
+        email: null,
+        emailVerified: true,
+        isAdmin: false,
+        rawToken: 'synthetic-firebase-token-long-enough',
+      }, { requirePersisted: true }),
+      /HTTP 404/i
+    );
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('order idempotency claims fail closed when durable Firestore create is unavailable', async () => {
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = (async () =>
+    new Response(JSON.stringify({ error: { status: 'UNAVAILABLE' } }), { status: 503 })
+  ) as typeof fetch;
+
+  try {
+    const result = await claimClientOidIdempotency(
+      {
+        uid: `claim_${crypto.randomUUID()}`,
+        email: null,
+        emailVerified: true,
+        isAdmin: false,
+        rawToken: 'synthetic-firebase-token-long-enough',
+      },
+      {
+        clientOid: `order_${crypto.randomUUID()}`,
+        runId: 'test-run',
+        tokenId: 'test-token',
+        symbol: 'BTCUSDT',
+        side: 'buy',
+        orderUsd: 10,
+        status: 'PENDING',
+        orderId: '',
+      }
+    );
+    assert.deepEqual(result, { claimed: false, duplicate: false, persistedToFirestore: false });
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('browser-local MFA bypass codes never unlock the security gateway', () => {
+  securityGateway.lockSession();
+  assert.equal(securityGateway.verify2FACode('123456'), false);
+  assert.equal(securityGateway.verify2FACode('888888'), false);
+  assert.equal(securityGateway.verifyFallbackPin('7777'), false);
+  assert.equal(securityGateway.getSessionToken(), '');
+  assert.equal(securityGateway.getStatus().isSessionUnlocked, false);
 });
 
 test('sanitizeFirestoreDocId and CSV formula neutralizer prevent path traversal and spreadsheet injection', () => {

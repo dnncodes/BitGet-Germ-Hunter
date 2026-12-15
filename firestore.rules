@@ -414,11 +414,13 @@ service cloud.firestore {
 
         allow create: if isVerifiedOwner(userId) &&
           controlId == 'state' &&
-          isValidRiskControlState(request.resource.data, userId);
+          isValidRiskControlState(request.resource.data, userId) &&
+          request.resource.data.updatedAt <= request.time;
 
         allow update: if isVerifiedOwner(userId) &&
           controlId == 'state' &&
           isValidRiskControlState(request.resource.data, userId) &&
+          request.resource.data.updatedAt <= request.time &&
           request.resource.data.userId == resource.data.userId &&
           request.resource.data.diff(resource.data).affectedKeys().hasOnly([
             'killSwitchEngaged', 'killSwitchReason', 'dailyDateUtc',
@@ -434,7 +436,8 @@ service cloud.firestore {
 
         allow create: if isVerifiedOwner(userId) &&
           isValidId(clientOid) &&
-          isValidIdempotencyRecord(request.resource.data, userId, clientOid);
+          isValidIdempotencyRecord(request.resource.data, userId, clientOid) &&
+          request.resource.data.createdAt <= request.time;
 
         allow update, delete: if false;
       }

@@ -1,5 +1,5 @@
 // src/utils/simulation.ts
-import { BitgetCredentials, placeSpotOrder } from './bitgetSigner';
+import type { BitgetCredentials } from './bitgetSigner';
 
 export type SimulatedOrder = {
   symbol: string;

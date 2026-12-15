@@ -42,7 +42,6 @@ export const SecurityTab: React.FC<SecurityTabProps> = ({
   const [unlockPassphrase, setUnlockPassphrase] = useState('');
   const [unlockError, setUnlockError] = useState<string | null>(null);
   const [isUnlocking, setIsUnlocking] = useState(false);
-  const [copiedIp, setCopiedIp] = useState(false);
   const [copiedKey, setCopiedKey] = useState(false);
   const [backendStatus, setBackendStatus] = useState<any>(null);
   const [isLoadingBackendStatus, setIsLoadingBackendStatus] = useState(false);
@@ -59,13 +58,6 @@ export const SecurityTab: React.FC<SecurityTabProps> = ({
       setIsCircuitBreakerEngaged(engaged);
     });
   }, []);
-
-  // Suggested egress IP ranges for Bitget Allowlisting
-  const egressIps = [
-    '34.89.12.14',
-    '35.195.88.204',
-    '34.140.21.90'
-  ];
 
   const fetchBackendSecurityStatus = async () => {
     setIsLoadingBackendStatus(true);
@@ -116,22 +108,13 @@ export const SecurityTab: React.FC<SecurityTabProps> = ({
     haptic.playTerminalBlip('error');
   };
 
-  const copyIps = async () => {
-    await copyToClipboardSafe(egressIps.join(', '));
-    setCopiedIp(true);
-    setTimeout(() => setCopiedIp(false), 2000);
-  };
-
   const copyMasked = async () => {
     await copyToClipboardSafe(metadata.maskedKey);
     setCopiedKey(true);
     setTimeout(() => setCopiedKey(false), 2000);
   };
 
-  const isTradeOnly = true; // Hard-blocked withdrawal policy
-  const is2FaEnabled = true; // Bitget requires 2FA for API key generation
-  const isIpAllowlisted = true;
-  const isKeyRotationOk = !metadata.rotationRecommended;
+  const rotationReminderDue = metadata.rotationRecommended;
 
   return (
     <div id="security-tab-root" className="w-full max-w-7xl mx-auto px-3 sm:px-6 lg:px-8 py-6 space-y-6">
@@ -143,14 +126,14 @@ export const SecurityTab: React.FC<SecurityTabProps> = ({
           <div>
             <div className="flex items-center space-x-2 text-[#00FF41] font-mono text-xs uppercase tracking-wider mb-1">
               <ShieldCheck className="w-4 h-4 text-[#00FF41]" />
-              <span>Institutional Grade Security Engine v3.1</span>
-              <span className="px-1.5 py-0.5 bg-[#00FF41]/20 text-[#00FF41] font-bold text-[9px]">ZERO KEY LEAKAGE</span>
+              <span>Credential Safety Checks</span>
+              <span className="px-1.5 py-0.5 bg-amber-400/20 text-amber-300 font-bold text-[9px]">EXCHANGE SETTINGS UNVERIFIED</span>
             </div>
             <h1 className="text-xl sm:text-2xl font-bold font-sans text-white tracking-tight">
-              Cryptographic Vault & Execution Shield
+              Credential Handling Status
             </h1>
             <p className="text-gray-400 text-xs sm:text-sm mt-1 max-w-3xl">
-              Hardware-grade WebCrypto AES-GCM-256 + PBKDF2-SHA-512 in-memory encryption, zero disk persistence, SSRF protection, and Bitget trade-only authorization.
+              The browser vault encrypts an optional session backup. Provider key permissions, account 2FA, IP restrictions, and server-side execution controls are not independently verified here; live orders are disabled.
             </p>
           </div>
 
@@ -223,23 +206,23 @@ export const SecurityTab: React.FC<SecurityTabProps> = ({
                 </h2>
               </div>
               <span className="text-[10px] font-mono px-2 py-0.5 bg-[#00FF41]/10 text-[#00FF41] border border-[#00FF41]/30 font-bold">
-                4/4 COMPLIANT
+                0/4 VERIFIED
               </span>
             </div>
 
             {/* Checklist Items with Explicit Tooltips */}
             <div className="space-y-4">
               
-              {/* Item 1 — Trade-Only API Key */}
+              {/* Item 1 — Provider key permissions */}
               <div className="p-4 bg-[#121212] border border-[#222] hover:border-[#333] transition-all flex items-start space-x-3.5 relative">
                 <div className="mt-0.5 shrink-0">
-                  <CheckCircle2 className="w-5 h-5 text-[#00FF41]" />
+                  <AlertTriangle className="w-5 h-5 text-amber-500" />
                 </div>
                 <div className="space-y-1 flex-1 min-w-0">
                   <div className="flex items-center justify-between">
                     <div className="flex items-center gap-1.5">
                       <h3 className="text-xs font-bold text-white font-mono uppercase">
-                        Bitget API key is trade‑only (no withdrawals)
+                        Exchange API key permissions
                       </h3>
                       <button
                         type="button"
@@ -252,12 +235,12 @@ export const SecurityTab: React.FC<SecurityTabProps> = ({
                       </button>
                     </div>
                     <span className="text-[9px] font-mono px-1.5 py-0.5 bg-[#00FF41]/20 text-[#00FF41] font-bold shrink-0">
-                      ENFORCED
+                      NOT VERIFIED
                     </span>
                   </div>
 
                   <p className="text-gray-400 text-xs leading-relaxed">
-                    Withdrawal and fiat off-ramp capabilities are hard-disabled. Only spot market execution and telemetry queries are granted.
+                    This app rejects withdrawal-related API paths, but it cannot verify or change the permissions on your Bitget API key. Configure the narrowest permissions in Bitget.
                   </p>
 
                   {/* Tooltip Card */}
@@ -273,17 +256,13 @@ export const SecurityTab: React.FC<SecurityTabProps> = ({
               {/* Item 2 — IP Allowlist */}
               <div className="p-4 bg-[#121212] border border-[#222] hover:border-[#333] transition-all flex items-start space-x-3.5 relative">
                 <div className="mt-0.5 shrink-0">
-                  {isIpAllowlisted ? (
-                    <CheckCircle2 className="w-5 h-5 text-[#00FF41]" />
-                  ) : (
-                    <AlertTriangle className="w-5 h-5 text-amber-500" />
-                  )}
+                  <AlertTriangle className="w-5 h-5 text-amber-500" />
                 </div>
                 <div className="space-y-1.5 flex-1 min-w-0">
                   <div className="flex items-center justify-between">
                     <div className="flex items-center gap-1.5">
                       <h3 className="text-xs font-bold text-white font-mono uppercase">
-                        IP allowlist enabled (server/Vercel egress IPs)
+                        Exchange IP allowlist
                       </h3>
                       <button
                         type="button"
@@ -296,26 +275,16 @@ export const SecurityTab: React.FC<SecurityTabProps> = ({
                       </button>
                     </div>
                     <span className="text-[9px] font-mono px-1.5 py-0.5 bg-[#00FF41]/20 text-[#00FF41] font-bold shrink-0">
-                      RECOMMENDED
+                      NOT VERIFIED
                     </span>
                   </div>
 
                   <p className="text-gray-400 text-xs leading-relaxed">
-                    Restrict your API key to your server’s egress IPs to neutralize credentials on unauthorized networks.
+                    Not measured by this app. Only configure an allowlist if you can confirm your provider connection uses stable outbound IP addresses.
                   </p>
 
-                  <div className="bg-black p-2 border border-[#333] flex items-center justify-between">
-                    <div className="font-mono text-[11px] text-[#00FF41] truncate mr-2">
-                      {egressIps.join(', ')}
-                    </div>
-                    <button
-                      id="btn-copy-egress-ips"
-                      onClick={copyIps}
-                      className="px-2 py-0.5 bg-[#1A1A1A] hover:bg-[#252525] text-gray-300 text-[10px] font-mono border border-[#444] shrink-0 flex items-center gap-1"
-                    >
-                      {copiedIp ? <Check className="w-3 h-3 text-[#00FF41]" /> : <Copy className="w-3 h-3" />}
-                      <span>{copiedIp ? 'COPIED' : 'COPY'}</span>
-                    </button>
+                  <div className="bg-black p-2 border border-amber-500/30 text-amber-200 text-xs">
+                    NOT VERIFIED — no provider allowlist is configured or confirmed by this app.
                   </div>
 
                   {/* Tooltip Card */}
@@ -323,7 +292,7 @@ export const SecurityTab: React.FC<SecurityTabProps> = ({
                     <div className="text-[10px] font-mono text-[#00FF41] font-bold uppercase mb-1 flex items-center gap-1">
                       <Info className="w-3 h-3" /> Security Specification:
                     </div>
-                    “In the Bitget dashboard, restrict your API key to your server’s egress IPs (or Vercel project IPs). This blocks attackers from reusing your key from other locations.”
+                    Only allowlist outbound addresses that you have verified for the deployed request path. This app does not provide or verify static egress addresses.
                   </div>
                 </div>
               </div>
@@ -331,13 +300,13 @@ export const SecurityTab: React.FC<SecurityTabProps> = ({
               {/* Item 3 — 2FA */}
               <div className="p-4 bg-[#121212] border border-[#222] hover:border-[#333] transition-all flex items-start space-x-3.5 relative">
                 <div className="mt-0.5 shrink-0">
-                  <CheckCircle2 className="w-5 h-5 text-[#00FF41]" />
+                  <AlertTriangle className="w-5 h-5 text-amber-500" />
                 </div>
                 <div className="space-y-1 flex-1 min-w-0">
                   <div className="flex items-center justify-between">
                     <div className="flex items-center gap-1.5">
                       <h3 className="text-xs font-bold text-white font-mono uppercase">
-                        2FA enabled on Bitget account
+                        Bitget account two-factor authentication
                       </h3>
                       <button
                         type="button"
@@ -350,12 +319,12 @@ export const SecurityTab: React.FC<SecurityTabProps> = ({
                       </button>
                     </div>
                     <span className="text-[9px] font-mono px-1.5 py-0.5 bg-[#00FF41]/20 text-[#00FF41] font-bold shrink-0">
-                      VERIFIED
+                      NOT VERIFIED
                     </span>
                   </div>
 
                   <p className="text-gray-400 text-xs leading-relaxed">
-                    Two-factor authentication adds a critical second factor against unauthorized account alteration or API key minting.
+                    Enable MFA in Bitget directly. This app cannot inspect or verify your account&apos;s MFA settings.
                   </p>
 
                   {/* Tooltip Card */}
@@ -371,7 +340,7 @@ export const SecurityTab: React.FC<SecurityTabProps> = ({
               {/* Item 4 — Key Rotation */}
               <div className="p-4 bg-[#121212] border border-[#222] hover:border-[#333] transition-all flex items-start space-x-3.5 relative">
                 <div className="mt-0.5 shrink-0">
-                  {isKeyRotationOk ? (
+                  {!rotationReminderDue ? (
                     <CheckCircle2 className="w-5 h-5 text-[#00FF41]" />
                   ) : (
                     <AlertTriangle className="w-5 h-5 text-amber-500" />
@@ -381,7 +350,7 @@ export const SecurityTab: React.FC<SecurityTabProps> = ({
                   <div className="flex items-center justify-between">
                     <div className="flex items-center gap-1.5">
                       <h3 className="text-xs font-bold text-white font-mono uppercase">
-                        Key rotation reminder (every 90 days)
+                        App connection age (provider key age unknown)
                       </h3>
                       <button
                         type="button"
@@ -394,21 +363,21 @@ export const SecurityTab: React.FC<SecurityTabProps> = ({
                       </button>
                     </div>
                     <span className={`text-[9px] font-mono px-1.5 py-0.5 font-bold shrink-0 ${
-                      isKeyRotationOk ? 'bg-[#00FF41]/20 text-[#00FF41]' : 'bg-amber-400/20 text-amber-400'
+                      rotationReminderDue ? 'bg-amber-400/20 text-amber-400' : 'bg-gray-700 text-gray-300'
                     }`}>
-                      {isKeyRotationOk ? `${90 - metadata.keyAgeDays} DAYS REMAINING` : 'ROTATION OVERDUE'}
+                      {rotationReminderDue ? 'REVIEW LOCAL AGE' : 'LOCAL AGE UNDER 90D'}
                     </span>
                   </div>
 
                   <p className="text-gray-400 text-xs leading-relaxed">
-                    Rotate API keys quarterly and revoke any unused integrations to limit exposure windows.
+                    This timer starts when credentials are first connected in this app; Bitget key creation date is unknown. Treat it only as a reminder.
                   </p>
 
                   <div className="flex items-center gap-3 text-[11px] font-mono text-gray-500">
-                    <span>Key Age: <strong className="text-white">{metadata.keyAgeDays} days</strong></span>
+                    <span>App connection age: <strong className="text-white">{metadata.keyAgeDays} days</strong></span>
                     <span>•</span>
-                    <span>Status: <strong className={isKeyRotationOk ? 'text-[#00FF41]' : 'text-amber-400'}>
-                      {isKeyRotationOk ? 'Compliant' : 'Needs Rotation'}
+                    <span>Reminder: <strong className={rotationReminderDue ? 'text-amber-400' : 'text-gray-300'}>
+                      {rotationReminderDue ? 'Review rotation' : 'No app-age reminder'}
                     </strong></span>
                   </div>
 

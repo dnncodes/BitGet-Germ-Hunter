@@ -31,8 +31,8 @@ export const SecurityAuthGuardModal: React.FC<SecurityAuthGuardModalProps> = ({
   isOpen,
   onClose,
   onAuthenticated,
-  title = 'Hardware Security & Biometric Verification',
-  description = 'Authorize with Face ID, Touch ID Fingerprint, or 2FA Authenticator to unlock high-security assets.',
+  title = 'Additional Authentication Unavailable',
+  description = 'Server-verified biometric and multi-factor authentication are not configured. This dialog cannot unlock protected actions.',
   requiredActionLabel = 'Authenticate to Proceed'
 }) => {
   const [secStatus, setSecStatus] = useState<SecurityGatewayStatus>(securityGateway.getStatus());
@@ -42,7 +42,6 @@ export const SecurityAuthGuardModal: React.FC<SecurityAuthGuardModalProps> = ({
   const [pinCode, setPinCode] = useState<string>('');
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [successMessage, setSuccessMessage] = useState<string | null>(null);
-  const [currentLiveTOTP, setCurrentLiveTOTP] = useState<string>('');
 
   useEffect(() => {
     const unsub = securityGateway.subscribe(setSecStatus);
@@ -55,8 +54,6 @@ export const SecurityAuthGuardModal: React.FC<SecurityAuthGuardModalProps> = ({
       setSuccessMessage(null);
       setTotpCode('');
       setPinCode('');
-      setCurrentLiveTOTP(securityGateway.calculateCurrentTOTP());
-
       // If biometrics are enrolled or supported, trigger auto-check
       if (authMode === 'biometric') {
         handleTriggerBiometric();
@@ -108,7 +105,8 @@ export const SecurityAuthGuardModal: React.FC<SecurityAuthGuardModalProps> = ({
       }, 600);
     } else {
       haptic.playTerminalBlip('error');
-      setErrorMessage('Invalid 2FA Code. Hint: check current code or use demo bypass (123456).');
+          setErrorMessage('Two-factor verification is disabled until a server-backed authenticator is configured.');
+
     }
   };
 
@@ -129,14 +127,8 @@ export const SecurityAuthGuardModal: React.FC<SecurityAuthGuardModalProps> = ({
       }, 600);
     } else {
       haptic.playTerminalBlip('error');
-      setErrorMessage('Incorrect PIN. Default master passcode is 7777.');
+      setErrorMessage('PIN verification is disabled; the previous local default was not secure authentication.');
     }
-  };
-
-  const handleAutofillDemo2FA = () => {
-    const liveCode = securityGateway.calculateCurrentTOTP();
-    setTotpCode(liveCode);
-    haptic.playTerminalBlip('click');
   };
 
   return (
@@ -157,11 +149,11 @@ export const SecurityAuthGuardModal: React.FC<SecurityAuthGuardModalProps> = ({
                   Security Gateway
                 </span>
                 <span className="text-[9px] px-1.5 py-0.5 bg-[#00FF41]/20 text-[#00FF41] font-bold border border-[#00FF41]/40">
-                  ASSET LOCK
+                  UNCONFIGURED
                 </span>
               </div>
               <p className="text-[10px] text-gray-400 mt-0.5">
-                Hardware-Level Multi-Factor Protection
+                Server verification required for account protection
               </p>
             </div>
           </div>
@@ -317,14 +309,8 @@ export const SecurityAuthGuardModal: React.FC<SecurityAuthGuardModalProps> = ({
               </div>
 
               <div className="flex items-center justify-between text-[10px] text-gray-400 bg-black/60 p-2 border border-[#222]">
-                <span>Authenticator Live Code: <strong className="text-white font-mono">{currentLiveTOTP || '123456'}</strong></span>
-                <button
-                  type="button"
-                  onClick={handleAutofillDemo2FA}
-                  className="text-[#D4AF37] hover:underline cursor-pointer"
-                >
-                  Insert Live Code
-                </button>
+                  <span>Client-side TOTP is not accepted as authentication. A server-verified 2FA flow is not configured.</span>
+
               </div>
 
               <button
@@ -353,7 +339,7 @@ export const SecurityAuthGuardModal: React.FC<SecurityAuthGuardModalProps> = ({
                   type="password"
                   value={pinCode}
                   onChange={(e) => setPinCode(e.target.value)}
-                  placeholder="Enter 4-digit PIN (default: 7777)"
+                  placeholder="Local PIN verification disabled"
                   className="w-full bg-black border border-[#333] focus:border-cyan-400 text-center text-lg font-bold tracking-[0.3em] py-2 text-cyan-300 outline-none"
                   autoFocus
                   required
@@ -377,7 +363,8 @@ export const SecurityAuthGuardModal: React.FC<SecurityAuthGuardModalProps> = ({
           {/* Security Guarantee Notice */}
           <div className="p-2.5 bg-[#121212] border border-[#222] text-[10px] text-gray-400 flex items-center space-x-2">
             <ShieldCheck className="w-4 h-4 text-[#00FF41] shrink-0" />
-            <span>Zero-Withdrawal Hard Lock Enforced • WebCrypto AES-GCM Encrypted</span>
+                  <span>Local checks are disabled. No biometric, TOTP, or PIN method unlocks protected actions.</span>
+
           </div>
         </div>
       </div>

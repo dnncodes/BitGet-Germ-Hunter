@@ -169,71 +169,63 @@ function toFsValue(val: unknown): Record<string, any> {
   return { stringValue: String(val ?? '') };
 }
 
-/**
- * Loads per-user Kill Switch & Daily Drawdown state from Firestore (authoritative)
- * using the caller's verified Firebase ID token, falling back to server cache if unreachable.
- */
+/** Loads the caller's Firestore risk state. Cache/default values are never authoritative on errors. */
 export async function loadUserRiskControlState(
-  user: VerifiedFirebaseUser
+  user: VerifiedFirebaseUser,
+  options: { requirePersisted?: boolean } = {}
 ): Promise<UserRiskControlState> {
-  const cached = riskCacheByUid.get(user.uid);
   const url = buildFirestoreDocUrl(`users/${encodeURIComponent(user.uid)}/risk_controls/state`);
-
-  if (url && user.rawToken) {
-    try {
-      const res = await fetch(url, {
-        headers: {
-          Authorization: `Bearer ${user.rawToken}`,
-          Accept: 'application/json',
-        },
-        signal: AbortSignal.timeout(4000),
-      });
-
-      if (res.ok) {
-        const doc = (await res.json()) as { fields?: Record<string, any> };
-        const f = doc.fields || {};
-        const storedDate = String(fromFsValue(f.dailyDateUtc) || todayUtc());
-        const isNewDay = storedDate !== todayUtc();
-
-        const loaded: UserRiskControlState = {
-          userId: user.uid,
-          killSwitchEngaged: Boolean(fromFsValue(f.killSwitchEngaged)),
-          killSwitchReason: String(fromFsValue(f.killSwitchReason) || ''),
-          dailyDateUtc: todayUtc(),
-          equityBaselineUsd: Number(fromFsValue(f.equityBaselineUsd) || 0),
-          dailyRealizedPnlUsd: isNewDay ? 0 : Number(fromFsValue(f.dailyRealizedPnlUsd) || 0),
-          dailyUnrealizedPnlUsd: isNewDay ? 0 : Number(fromFsValue(f.dailyUnrealizedPnlUsd) || 0),
-          maxDailyDrawdownPct: Number(fromFsValue(f.maxDailyDrawdownPct) || 5.0),
-          circuitBreakerTripped: isNewDay ? false : Boolean(fromFsValue(f.circuitBreakerTripped)),
-          updatedAt: String(fromFsValue(f.updatedAt) || new Date().toISOString()),
-        };
-
-        riskCacheByUid.set(user.uid, loaded);
-        return loaded;
-      }
-    } catch {
-      // Fall back to cache/default
-    }
+  if (!url || !user.rawToken) {
+    throw new Error('Authoritative Firestore risk state is unavailable.');
   }
 
-  if (cached) {
-    if (cached.dailyDateUtc !== todayUtc()) {
-      const reset: UserRiskControlState = {
-        ...cached,
-        dailyDateUtc: todayUtc(),
-        dailyRealizedPnlUsd: 0,
-        dailyUnrealizedPnlUsd: 0,
-        circuitBreakerTripped: false,
-      };
-      riskCacheByUid.set(user.uid, reset);
-      return reset;
-    }
-    return cached;
+  let res: Response;
+  try {
+    res = await fetch(url, {
+      headers: {
+        Authorization: `Bearer ${user.rawToken}`,
+        Accept: 'application/json',
+      },
+      signal: AbortSignal.timeout(4000),
+    });
+  } catch {
+    throw new Error('Unable to read authoritative Firestore risk state.');
   }
 
-  const initial = createDefaultRiskControlState(user.uid);
-  riskCacheByUid.set(user.uid, initial);
-  return initial;
+  if (res.status === 404 && !options.requirePersisted) {
+    const initial = createDefaultRiskControlState(user.uid);
+    riskCacheByUid.set(user.uid, initial);
+    return initial;
+  }
+  if (!res.ok) {
+    throw new Error(`Unable to read authoritative Firestore risk state (HTTP ${res.status}).`);
+  }
+
+  const doc = (await res.json()) as { fields?: Record<string, any> };
+  const f = doc.fields || {};
+  if (fromFsValue(f.userId) !== user.uid) {
+    throw new Error('Firestore risk state identity does not match the authenticated user.');
+  }
+  const storedDate = String(fromFsValue(f.dailyDateUtc) || '');
+  const isNewDay = storedDate !== todayUtc();
+  const numeric = (key: string, fallback: number) => {
+    const value = fromFsValue(f[key]);
+    return typeof value === 'number' && Number.isFinite(value) ? value : fallback;
+  };
+  const loaded: UserRiskControlState = {
+    userId: user.uid,
+    killSwitchEngaged: fromFsValue(f.killSwitchEngaged) === true,
+    killSwitchReason: String(fromFsValue(f.killSwitchReason) || ''),
+    dailyDateUtc: todayUtc(),
+    equityBaselineUsd: numeric('equityBaselineUsd', 0),
+    dailyRealizedPnlUsd: isNewDay ? 0 : numeric('dailyRealizedPnlUsd', 0),
+    dailyUnrealizedPnlUsd: isNewDay ? 0 : numeric('dailyUnrealizedPnlUsd', 0),
+    maxDailyDrawdownPct: numeric('maxDailyDrawdownPct', 5.0),
+    circuitBreakerTripped: !isNewDay && fromFsValue(f.circuitBreakerTripped) === true,
+    updatedAt: String(fromFsValue(f.updatedAt) || new Date().toISOString()),
+  };
+  riskCacheByUid.set(user.uid, loaded);
+  return loaded;
 }
 
 /**
@@ -286,8 +278,6 @@ export async function saveUserRiskControlState(
     updatedAt: nowIso,
   };
 
-  riskCacheByUid.set(user.uid, nextState);
-
   let persistedToFirestore = false;
   const url = buildFirestoreDocUrl(`users/${encodeURIComponent(user.uid)}/risk_controls/state`);
   if (url && user.rawToken) {
@@ -320,6 +310,7 @@ export async function saveUserRiskControlState(
     }
   }
 
+  if (persistedToFirestore) riskCacheByUid.set(user.uid, nextState);
   return { state: nextState, persistedToFirestore };
 }
 
@@ -367,13 +358,16 @@ export async function claimClientOidIdempotency(
   record: Omit<IdempotencyRecord, 'userId' | 'createdAt'>
 ): Promise<{ claimed: boolean; duplicate: boolean; persistedToFirestore: boolean }> {
   const cleanOid = sanitizeFirestoreDocId(record.clientOid);
-  let userMap = idempotencyCacheByUid.get(user.uid);
-  if (!userMap) {
-    userMap = new Map();
-    idempotencyCacheByUid.set(user.uid, userMap);
+  if (!cleanOid) return { claimed: false, duplicate: false, persistedToFirestore: false };
+
+  const userMap = idempotencyCacheByUid.get(user.uid);
+  if (userMap?.has(cleanOid)) {
+    return { claimed: false, duplicate: true, persistedToFirestore: true };
   }
-  if (userMap.has(cleanOid)) {
-    return { claimed: false, duplicate: true, persistedToFirestore: false };
+
+  const baseUrl = buildFirestoreDocUrl(`users/${encodeURIComponent(user.uid)}/idempotency`);
+  if (!baseUrl || !user.rawToken) {
+    return { claimed: false, duplicate: false, persistedToFirestore: false };
   }
 
   const nowIso = new Date().toISOString();
@@ -384,44 +378,42 @@ export async function claimClientOidIdempotency(
     createdAt: nowIso,
   };
 
-  let persistedToFirestore = false;
-  const baseUrl = buildFirestoreDocUrl(`users/${encodeURIComponent(user.uid)}/idempotency`);
-  if (baseUrl && user.rawToken) {
-    try {
-      // POST with ?documentId= enforces atomic create-only (returns 409 ALREADY_EXISTS on replay!)
-      const res = await fetch(`${baseUrl}?documentId=${encodeURIComponent(cleanOid)}`, {
-        method: 'POST',
-        headers: {
-          Authorization: `Bearer ${user.rawToken}`,
-          'Content-Type': 'application/json',
+  try {
+    const res = await fetch(`${baseUrl}?documentId=${encodeURIComponent(cleanOid)}`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${user.rawToken}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        fields: {
+          userId: toFsValue(fullRecord.userId),
+          clientOid: toFsValue(fullRecord.clientOid),
+          runId: toFsValue(fullRecord.runId.slice(0, 80)),
+          tokenId: toFsValue(fullRecord.tokenId.slice(0, 160)),
+          symbol: toFsValue(fullRecord.symbol.slice(0, 32)),
+          side: toFsValue(fullRecord.side),
+          orderUsd: toFsValue(Number(fullRecord.orderUsd.toFixed(2))),
+          status: toFsValue(fullRecord.status),
+          orderId: toFsValue(fullRecord.orderId.slice(0, 80)),
+          createdAt: { timestampValue: nowIso },
         },
-        body: JSON.stringify({
-          fields: {
-            userId: toFsValue(fullRecord.userId),
-            clientOid: toFsValue(fullRecord.clientOid),
-            runId: toFsValue(fullRecord.runId.slice(0, 80)),
-            tokenId: toFsValue(fullRecord.tokenId.slice(0, 160)),
-            symbol: toFsValue(fullRecord.symbol.slice(0, 32)),
-            side: toFsValue(fullRecord.side),
-            orderUsd: toFsValue(Number(fullRecord.orderUsd.toFixed(2))),
-            status: toFsValue(fullRecord.status),
-            orderId: toFsValue(fullRecord.orderId.slice(0, 80)),
-            createdAt: { timestampValue: nowIso },
-          },
-        }),
-        signal: AbortSignal.timeout(4000),
-      });
+      }),
+      signal: AbortSignal.timeout(4000),
+    });
 
-      if (res.status === 409) {
-        userMap.set(cleanOid, fullRecord);
-        return { claimed: false, duplicate: true, persistedToFirestore: true };
-      }
-      persistedToFirestore = res.ok;
-    } catch {
-      persistedToFirestore = false;
+    if (res.status === 409) {
+      return { claimed: false, duplicate: true, persistedToFirestore: true };
     }
-  }
+    if (!res.ok) {
+      return { claimed: false, duplicate: false, persistedToFirestore: false };
+    }
 
-  userMap.set(cleanOid, fullRecord);
-  return { claimed: true, duplicate: false, persistedToFirestore };
+    const confirmedMap = userMap || new Map<string, IdempotencyRecord>();
+    confirmedMap.set(cleanOid, fullRecord);
+    idempotencyCacheByUid.set(user.uid, confirmedMap);
+    return { claimed: true, duplicate: false, persistedToFirestore: true };
+  } catch {
+    return { claimed: false, duplicate: false, persistedToFirestore: false };
+  }
 }

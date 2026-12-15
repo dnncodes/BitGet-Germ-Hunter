@@ -57,10 +57,6 @@ export const BitgetApiKeyModal: React.FC<BitgetApiKeyModalProps> = ({
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [copiedKey, setCopiedKey] = useState(false);
   const [confirmDisconnect, setConfirmDisconnect] = useState(false);
-  const [isEditingPin, setIsEditingPin] = useState(false);
-  const [newMasterPin, setNewMasterPin] = useState('');
-  const [pinSavedNotice, setPinSavedNotice] = useState<string | null>(null);
-
   const [statusMessage, setStatusMessage] = useState<{
     type: 'success' | 'error' | 'info';
     text: string;
@@ -667,14 +663,13 @@ export const BitgetApiKeyModal: React.FC<BitgetApiKeyModalProps> = ({
                 </div>
               </div>
 
-              {/* Zero-Withdrawal Security Assurance Badge */}
               <div className="bg-[#121212] border border-[#222] p-3 text-[10px] space-y-1 text-gray-300">
                 <div className="flex items-center space-x-1.5 text-[#00FF41] font-bold">
                   <ShieldCheck className="w-3.5 h-3.5" />
-                  <span className="uppercase">Zero-Withdrawal Hard Lock Enforced</span>
+                  <span className="uppercase">Gateway endpoint restrictions</span>
                 </div>
                 <p className="text-gray-400 font-sans text-[10px] leading-relaxed">
-                  Our gateway allows <strong>Read (Assets/Ticker)</strong> and <strong>Spot Trade (Buy/Sell)</strong> ONLY. All withdrawal, loan, subaccount, and fiat endpoints are blocked on server and client layers.
+                  This app rejects withdrawal, loan, subaccount, and fiat API paths. It does not change your Bitget key&apos;s permissions; configure the narrowest permissions available in Bitget.
                 </p>
               </div>
 
@@ -706,7 +701,7 @@ export const BitgetApiKeyModal: React.FC<BitgetApiKeyModalProps> = ({
                   </div>
                   <div className="flex items-start gap-1.5">
                     <span className="text-[#00FF41] font-mono font-bold shrink-0">✓</span>
-                    <span><strong>3. IP Binding:</strong> Leaving the IP address blank on Bitget is 100% normal and allows connections from any IP. If you left it blank, your key is valid for 90 days.</span>
+                    <span><strong>3. IP Binding:</strong> Do not assume an unbound API key is protected. If you use IP restrictions, verify that the deployed service&apos;s outbound addresses are stable and match Bitget&apos;s configuration.</span>
                   </div>
                   <div className="flex items-start gap-1.5">
                     <span className="text-[#00FF41] font-mono font-bold shrink-0">✓</span>
@@ -818,127 +813,24 @@ export const BitgetApiKeyModal: React.FC<BitgetApiKeyModalProps> = ({
               </div>
             </div>
 
-            {/* 2. Two-Factor Authentication (TOTP / Authenticator App) */}
             <div className="p-4 bg-[#141414] border border-[#2E2E2E] space-y-3">
-              <div className="flex items-center justify-between">
-                <div className="flex items-center space-x-2">
-                  <div className="p-2 bg-[#D4AF37]/10 border border-[#D4AF37]/40 text-[#D4AF37]">
-                    <KeyRound className="w-4 h-4" />
-                  </div>
-                  <div>
-                    <div className="font-bold text-white text-xs">
-                      Two-Factor Authentication (2FA)
-                    </div>
-                    <div className="text-[10px] text-gray-400 font-sans">
-                      Require 6-digit TOTP code (Google Authenticator / Authy) for sensitive trades.
-                    </div>
-                  </div>
-                </div>
-
-                <button
-                  type="button"
-                  onClick={() => {
-                    const newState = !secStatus.is2FAEnabled;
-                    securityGateway.enable2FA(newState);
-                    haptic.playTerminalBlip('click');
-                  }}
-                  className={`px-3 py-1.5 text-[10px] font-bold uppercase transition-all cursor-pointer ${
-                    secStatus.is2FAEnabled
-                      ? 'bg-red-950/40 hover:bg-red-900/60 text-red-400 border border-red-500/40'
-                      : 'bg-[#D4AF37] hover:bg-[#c49f27] text-black'
-                  }`}
-                >
-                  {secStatus.is2FAEnabled ? 'Disable 2FA' : 'Enable 2FA'}
-                </button>
+              <div className="flex items-center gap-2">
+                <KeyRound className="w-4 h-4 text-[#D4AF37]" />
+                <div className="font-bold text-white text-xs">Two-Factor Authentication</div>
               </div>
-
-              {secStatus.is2FAEnabled && (
-                <div className="p-3 bg-black border border-[#333] space-y-2 text-[11px]">
-                  <div className="flex justify-between items-center">
-                    <span className="text-gray-400">Authenticator Secret:</span>
-                    <code className="text-[#D4AF37] font-mono font-bold bg-[#1A1A1A] px-2 py-0.5 border border-[#333]">
-                      {securityGateway.getStored2FASecret()}
-                    </code>
-                  </div>
-                  <div className="flex justify-between items-center">
-                    <span className="text-gray-400">Live 6-Digit Code:</span>
-                    <strong className="text-[#00FF41] font-mono tracking-widest text-sm">
-                      {securityGateway.calculateCurrentTOTP()}
-                    </strong>
-                  </div>
-                </div>
-              )}
+              <p className="text-xs text-gray-400 font-sans leading-relaxed">
+                Disabled: authenticator enrollment and verification are currently client-only and are not safe to use for protecting trades.
+              </p>
             </div>
 
-            {/* 3. Fallback PIN Passcode */}
             <div className="p-4 bg-[#141414] border border-[#2E2E2E] space-y-3">
-              <div className="flex items-center justify-between">
-                <div className="flex items-center space-x-2">
-                  <div className="p-2 bg-cyan-500/10 border border-cyan-500/40 text-cyan-400">
-                    <Lock className="w-4 h-4" />
-                  </div>
-                  <div>
-                    <div className="font-bold text-white text-xs">
-                      Emergency Master Security PIN
-                    </div>
-                    <div className="text-[10px] text-gray-400 font-sans">
-                      Fallback passcode when hardware sensors or authenticator apps are offline (Default: 7777).
-                    </div>
-                  </div>
-                </div>
-
-                {isEditingPin ? (
-                  <div className="flex items-center space-x-1.5">
-                    <input
-                      type="password"
-                      value={newMasterPin}
-                      onChange={(e) => setNewMasterPin(e.target.value)}
-                      placeholder="4+ digit PIN"
-                      className="w-28 bg-black border border-cyan-500/50 px-2 py-1 text-xs text-white focus:outline-none"
-                    />
-                    <button
-                      type="button"
-                      onClick={() => {
-                        if (newMasterPin.trim().length >= 4) {
-                          securityGateway.setFallbackPin(newMasterPin.trim());
-                          haptic.playTerminalBlip('success');
-                          setIsEditingPin(false);
-                          setNewMasterPin('');
-                          setPinSavedNotice('Master PIN updated securely.');
-                          setTimeout(() => setPinSavedNotice(null), 3500);
-                        }
-                      }}
-                      className="px-2.5 py-1 bg-[#00FF41] text-black font-bold text-[10px] uppercase cursor-pointer"
-                    >
-                      Save
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setIsEditingPin(false);
-                        setNewMasterPin('');
-                      }}
-                      className="px-2 py-1 bg-[#1A1A1A] text-gray-400 border border-[#333] text-[10px] cursor-pointer"
-                    >
-                      Cancel
-                    </button>
-                  </div>
-                ) : (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setIsEditingPin(true);
-                      setPinSavedNotice(null);
-                    }}
-                    className="px-3 py-1.5 bg-[#1A1A1A] hover:bg-[#252525] text-cyan-400 border border-cyan-500/40 text-[10px] font-bold uppercase transition-all cursor-pointer"
-                  >
-                    Change Master PIN
-                  </button>
-                )}
+              <div className="flex items-center gap-2">
+                <Lock className="w-4 h-4 text-cyan-400" />
+                <div className="font-bold text-white text-xs">Fallback PIN</div>
               </div>
-              {pinSavedNotice && (
-                <div className="text-[10px] text-[#00FF41] font-bold">{pinSavedNotice}</div>
-              )}
+              <p className="text-xs text-gray-400 font-sans leading-relaxed">
+                Disabled: browser-stored PINs cannot establish secure identity and are not accepted for trade authorization.
+              </p>
             </div>
 
             {/* Manual Auth Prompt Test */}

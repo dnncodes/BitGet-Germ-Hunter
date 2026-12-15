@@ -55,7 +55,7 @@ interface SniperExecutionAttempt {
   symbol: string;
   chain: string;
   mode: 'PRE_FLIGHT_SIM' | 'LIVE_SPOT_V2' | 'AUTO_SNIPE';
-  status: 'EXECUTED' | 'SIMULATED' | 'BLOCKED' | 'DUPLICATE_BLOCKED';
+  status: 'EXECUTED' | 'SIMULATED' | 'PENDING' | 'BLOCKED' | 'DUPLICATE_BLOCKED';
   positionUsd: number;
   entryPrice: number;
   stopLossPrice: number;
@@ -63,6 +63,8 @@ interface SniperExecutionAttempt {
   reason: string;
   timestampUtc: string;
 }
+
+const LIVE_EXECUTION_ENABLED = false;
 
 export const BitgetQuantSniperConsole: React.FC<BitgetQuantSniperConsoleProps> = ({
   snapshots,
@@ -328,7 +330,7 @@ export const BitgetQuantSniperConsole: React.FC<BitgetQuantSniperConsoleProps> =
       setConfirmArmStep(false);
       return;
     }
-    if (sizing?.circuitBreakerTripped) return;
+    if (!LIVE_EXECUTION_ENABLED || sizing?.circuitBreakerTripped) return;
     if (!confirmArmStep) {
       setConfirmArmStep(true);
       return;
@@ -392,7 +394,7 @@ export const BitgetQuantSniperConsole: React.FC<BitgetQuantSniperConsoleProps> =
 
     try {
       const bitgetListed = activeSnapshot.verifiedExchangeListings.includes('Bitget');
-      const liveAttempt = isRealAccount && executionMode === 'AUTO_SNIPE_ARMED' && bitgetListed;
+      const liveAttempt = LIVE_EXECUTION_ENABLED && isRealAccount && executionMode === 'AUTO_SNIPE_ARMED' && bitgetListed;
 
       if (liveAttempt) {
         const res = await bitgetService.executeSnipe({
@@ -419,13 +421,13 @@ export const BitgetQuantSniperConsole: React.FC<BitgetQuantSniperConsoleProps> =
             symbol: activeSnapshot.symbol,
             chain: activeSnapshot.chain,
             mode: 'LIVE_SPOT_V2',
-            status: res.success ? 'EXECUTED' : 'BLOCKED',
+            status: res.success ? 'PENDING' : 'BLOCKED',
             positionUsd: sizing.finalPositionUsd,
             entryPrice: activeSnapshot.tradePlan.entryPrice,
             stopLossPrice: activeSnapshot.tradePlan.stopLossPrice,
             tp1Price,
             reason: res.success
-              ? `Bitget Spot V2 order filled (${res.order?.id || activeClientOid})`
+              ? `Bitget accepted the order request; fill status is unconfirmed. Reconcile ${res.order?.id || activeClientOid} before taking further action.`
               : res.error || 'Bitget V2 rejected live order',
             timestampUtc: nowUtc,
           },
@@ -524,7 +526,8 @@ export const BitgetQuantSniperConsole: React.FC<BitgetQuantSniperConsoleProps> =
               type="button"
               id="btn-toggle-autosnipe"
               onClick={handleToggleArmAutoSnipe}
-              disabled={Boolean(sizing?.circuitBreakerTripped)}
+              disabled={(!LIVE_EXECUTION_ENABLED && executionMode !== 'AUTO_SNIPE_ARMED') || Boolean(sizing?.circuitBreakerTripped)}
+              title={LIVE_EXECUTION_ENABLED ? undefined : 'Live execution is disabled until a trusted server-side risk and execution service is configured.'}
               className={`px-3.5 py-2 text-xs font-semibold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed ${
                 executionMode === 'AUTO_SNIPE_ARMED'
                   ? 'bg-red-600 hover:bg-red-500 text-white'
@@ -539,7 +542,7 @@ export const BitgetQuantSniperConsole: React.FC<BitgetQuantSniperConsoleProps> =
               ) : (
                 <>
                   <Unlock className="w-3.5 h-3.5 text-[#D4AF37]" />
-                  <span>Arm Auto-Snipe</span>
+                  <span>{LIVE_EXECUTION_ENABLED ? 'Arm Auto-Snipe' : 'Live Auto-Snipe disabled'}</span>
                 </>
               )}
             </button>
@@ -894,7 +897,7 @@ export const BitgetQuantSniperConsole: React.FC<BitgetQuantSniperConsoleProps> =
                 <span>
                   {isExecuting
                     ? 'Routing Order...'
-                    : executionMode === 'AUTO_SNIPE_ARMED' && isRealAccount
+                    : LIVE_EXECUTION_ENABLED && executionMode === 'AUTO_SNIPE_ARMED' && isRealAccount
                       ? `Execute Live Bitget Spot V2 Snipe ($${sizing?.finalPositionUsd.toFixed(0) ?? 0})`
                       : `Confirm Pre-Flight Sniper Order ($${sizing?.finalPositionUsd.toFixed(0) ?? 0})`}
                 </span>
@@ -915,7 +918,9 @@ export const BitgetQuantSniperConsole: React.FC<BitgetQuantSniperConsoleProps> =
                           className={
                             item.status === 'EXECUTED' || item.status === 'SIMULATED'
                               ? 'text-emerald-400 inline-flex items-center gap-1'
-                              : 'text-red-400'
+                              : item.status === 'PENDING'
+                                ? 'text-amber-300'
+                                : 'text-red-400'
                           }
                         >
                           {(item.status === 'EXECUTED' || item.status === 'SIMULATED') && (
