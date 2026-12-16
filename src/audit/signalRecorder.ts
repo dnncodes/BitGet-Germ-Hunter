@@ -81,20 +81,46 @@ function isSignalRecord(v: unknown): v is SignalRecord {
  * Adds new signals from snapshots. Existing ids are never overwritten, so a signal's recorded
  * entry and time cannot be changed by a later scan. Oldest entries are dropped beyond the cap.
  */
-export function recordSnapshots(store: KeyValueStore, snapshots: SnapshotLike[]): SignalRecord[] {
+export const SIGNAL_SEEN_KEY = 'germ.signals.seen.v1';
+/** Seen ids outlive the signal list, so an evicted signal is never re-recorded as new. */
+export const MAX_SEEN_IDS = 5000;
+
+function loadSeenIds(store: KeyValueStore): string[] {
+  const raw = store.getItem(SIGNAL_SEEN_KEY);
+  if (raw === null) return [];
+  try {
+    const parsed = JSON.parse(raw) as unknown;
+    return Array.isArray(parsed) ? parsed.filter((x): x is string => typeof x === 'string') : [];
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * Adds new signals from snapshots. `accept` lets the caller apply a user filter before recording.
+ * Ids are remembered in a separate bounded set, so eviction from the history never allows a
+ * signal to be recorded twice.
+ */
+export function recordSnapshots(
+  store: KeyValueStore,
+  snapshots: SnapshotLike[],
+  accept: (snap: SnapshotLike) => boolean = () => true,
+): SignalRecord[] {
   const existing = loadSignals(store);
-  const known = new Set(existing.map((s) => s.id));
+  const seenList = loadSeenIds(store);
+  const known = new Set([...seenList, ...existing.map((s) => s.id)]);
   const additions: SignalRecord[] = [];
   for (const snap of snapshots) {
     if (known.has(snap.id)) continue;
     const sig = snapshotToSignal(snap);
-    if (sig) {
-      additions.push(sig);
-      known.add(sig.id);
-    }
+    if (!sig || !accept(snap)) continue;
+    additions.push(sig);
+    known.add(sig.id);
+    seenList.push(sig.id);
   }
   if (additions.length === 0) return existing;
   const merged = [...existing, ...additions].slice(-MAX_STORED_SIGNALS);
   store.setItem(SIGNAL_STORAGE_KEY, JSON.stringify(merged));
+  store.setItem(SIGNAL_SEEN_KEY, JSON.stringify(seenList.slice(-MAX_SEEN_IDS)));
   return merged;
 }

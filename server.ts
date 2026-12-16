@@ -26,6 +26,7 @@ import {
   resolveGoPlusChainId,
 } from "./src/server/goPlusService";
 import { authenticateExpressRequest, VerifiedFirebaseUser } from "./src/server/firebaseAuthGuard";
+import { fetchBitgetCandles, fetchPoolCandles } from "./src/server/candleService";
 import {
   claimClientOidIdempotency,
   evaluateUserExecutionGate,
@@ -2873,6 +2874,30 @@ app.get("/api/bitget/orderbook", async (req, res) => {
 });
 
 // Bitget Spot Ticker Proxy (Zero Fabricated Fallbacks)
+// Public market candles for signal outcome auditing. Inputs are validated in candleService;
+// the browser never supplies a URL. Source "bitget" takes symbol+granularity; "pool" takes chain+pool.
+app.get("/api/candles", createRateLimiter(60, 60000), async (req, res) => {
+  const source = String(req.query.source || "");
+  const limit = Number(req.query.limit || 200);
+  if (source === "bitget") {
+    const result = await fetchBitgetCandles(
+      String(req.query.symbol || ""),
+      String(req.query.granularity || "1h"),
+      limit,
+    );
+    return result.ok === true
+      ? res.json({ success: true, source: result.source, bars: result.bars })
+      : res.status(400).json({ success: false, error: result.reason });
+  }
+  if (source === "pool") {
+    const result = await fetchPoolCandles(String(req.query.chain || ""), String(req.query.pool || ""), limit);
+    return result.ok === true
+      ? res.json({ success: true, source: result.source, bars: result.bars })
+      : res.status(400).json({ success: false, error: result.reason });
+  }
+  return res.status(400).json({ success: false, error: "INVALID_SOURCE" });
+});
+
 app.get("/api/bitget/ticker", async (req, res) => {
   const symbol = sanitizeSymbol((req.query.symbol as string) || "VIRTUALUSDT");
 

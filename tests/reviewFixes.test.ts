@@ -46,6 +46,17 @@ test('computePosition snaps float residue to zero after a full exit', () => {
   assert.equal(pos.averageCostUsd, null);
 });
 
+test('computePosition prorates the sell fee when an oversell is truncated', () => {
+  // Hold 5 at $1; sell 10 at $2 with a $3 fee. Only 5 is sold, so only half the fee applies.
+  // Realized = 5 * (2 - 1) - 3 * (5 / 10) = 3.5
+  const entries: LedgerEntry[] = [
+    { kind: 'TRADE', side: 'BUY', venue: 'bitget:spot', quantity: 5, priceUsd: 1, timestamp: '2026-01-01T00:00:00Z' },
+    { kind: 'TRADE', side: 'SELL', venue: 'bitget:spot', quantity: 10, priceUsd: 2, feeUsd: 3, timestamp: '2026-01-02T00:00:00Z' },
+  ];
+  const pos = computePosition(entries);
+  assert.ok(Math.abs(pos.realizedPnlUsd - 3.5) < 1e-9);
+});
+
 test('computePosition warns on oversell instead of silently truncating', () => {
   const entries: LedgerEntry[] = [
     { kind: 'TRADE', side: 'BUY', venue: 'bitget:spot', quantity: 1, priceUsd: 1, timestamp: '2026-01-01T00:00:00Z' },

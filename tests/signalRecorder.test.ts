@@ -73,6 +73,22 @@ test('history is capped, dropping the oldest entries', () => {
   assert.equal(stored[0].id, 'id5');
 });
 
+test('an id evicted by the cap is never recorded again', () => {
+  const store = mem();
+  const many = Array.from({ length: MAX_STORED_SIGNALS + 5 }, (_, i) => snap({ id: `id${i}` }));
+  recordSnapshots(store, many);
+  // id0 has been evicted from the visible history but must stay remembered.
+  const after = recordSnapshots(store, [snap({ id: 'id0' })]);
+  assert.equal(after.some((s) => s.id === 'id0'), false);
+  assert.equal(loadSignals(store).length, MAX_STORED_SIGNALS);
+});
+
+test('accept callback filters what gets recorded, and rejected ids are not remembered as recorded', () => {
+  const store = mem();
+  const out = recordSnapshots(store, [snap({ id: 'cheap', priceUsd: 0.5 }), snap({ id: 'dear', priceUsd: 5 })], (s) => s.priceUsd <= 1);
+  assert.deepEqual(out.map((s) => s.id), ['cheap']);
+});
+
 test('malformed stored data is dropped without failing the history', () => {
   assert.deepEqual(loadSignals(mem('not json')), []);
   assert.deepEqual(loadSignals(mem('{"a":1}')), []);

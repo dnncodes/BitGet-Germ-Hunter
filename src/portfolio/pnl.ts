@@ -68,7 +68,9 @@ export function computePosition(entries: LedgerEntry[]): Position {
       }
       const sellQty = Math.min(e.quantity, qty);
       const avg = cost / qty;
-      realized += sellQty * (e.priceUsd - avg) - fee;
+      // Charge only the share of the fee that corresponds to the quantity actually sold.
+      const proratedFee = e.quantity > 0 ? fee * (sellQty / e.quantity) : 0;
+      realized += sellQty * (e.priceUsd - avg) - proratedFee;
       cost -= avg * sellQty;
       qty -= sellQty;
       // Snap float residue after a full exit so the position is exactly flat.
@@ -77,6 +79,9 @@ export function computePosition(entries: LedgerEntry[]): Position {
         cost = 0;
       }
       byVenue[e.venue] = (byVenue[e.venue] ?? 0) - sellQty;
+      if (byVenue[e.venue] < -EPS) {
+        warnings.push(`venue ${e.venue} balance went negative at ${e.timestamp}; check transfer records`);
+      }
     }
   }
   return {

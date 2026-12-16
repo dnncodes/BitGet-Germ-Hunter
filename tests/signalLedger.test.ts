@@ -58,6 +58,16 @@ test('candles at or beyond the horizon are excluded', () => {
   assert.equal(o.exitPriceUsd, 1.0);
 });
 
+test('an unfinished trade is PENDING and is not scored', () => {
+  // Horizon is 4h; "now" is 1h after the signal with no stop or target hit yet.
+  const o = replaySignal(sig(), [c(T0, 1.05, 0.98, 1.04)], T0 + H);
+  assert.equal(o.exitReason, 'PENDING');
+  assert.equal(o.pnlPct, null);
+  const { summary } = auditSignals([sig()], { ABCUSDT: [c(T0, 1.05, 0.98, 1.04)] }, T0 + H);
+  assert.equal(summary.withData, 0);
+  assert.equal(summary.all.count, 0);
+});
+
 test('no candle data yields NO_DATA, not zero PnL', () => {
   const o = replaySignal(sig(), []);
   assert.equal(o.exitReason, 'NO_DATA');

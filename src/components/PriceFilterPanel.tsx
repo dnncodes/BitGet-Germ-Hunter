@@ -5,24 +5,7 @@ import {
   savePriceFilter,
   PRICE_FILTER_BOUNDS,
 } from '../engine/priceFilter';
-
-/** Browser-backed store. Wrapped so the panel never throws when storage is unavailable. */
-const browserStore = {
-  getItem: (k: string): string | null => {
-    try {
-      return window.localStorage.getItem(k);
-    } catch {
-      return null;
-    }
-  },
-  setItem: (k: string, v: string): void => {
-    try {
-      window.localStorage.setItem(k, v);
-    } catch {
-      /* storage unavailable: the save fails visibly via the status line */
-    }
-  },
-};
+import { browserKeyValueStore as browserStore } from '../audit/browserStore';
 
 export const PriceFilterPanel: React.FC = () => {
   const [saved, setSaved] = useState<PriceFilterSettings>(() => loadPriceFilter(browserStore));
@@ -38,7 +21,7 @@ export const PriceFilterPanel: React.FC = () => {
       return;
     }
     setSaved(result.value);
-    setStatus('Saved. Applies to the next scan.');
+    setStatus('Saved. Applies to signals recorded from now on. Scan-side filtering is not wired yet.');
   };
 
   const dirty = draftEnabled !== saved.enabled || Number(draftMax) !== saved.maxPriceUsd;

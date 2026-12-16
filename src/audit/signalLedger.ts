@@ -32,7 +32,8 @@ export interface Candle {
   close: number;
 }
 
-export type ExitReason = 'STOP' | 'TARGET' | 'HORIZON' | 'NO_DATA';
+/** PENDING: the horizon has not elapsed and neither stop nor target has been hit. Excluded from statistics. */
+export type ExitReason = 'STOP' | 'TARGET' | 'HORIZON' | 'PENDING' | 'NO_DATA';
 
 export interface Outcome {
   signalId: string;
@@ -45,7 +46,7 @@ export interface Outcome {
 const MS_PER_HOUR = 3_600_000;
 
 /** Replays one signal against candles. Candles must be sorted ascending by time. */
-export function replaySignal(signal: SignalRecord, candles: Candle[]): Outcome {
+export function replaySignal(signal: SignalRecord, candles: Candle[], nowMs: number = Date.now()): Outcome {
   const base = {
     signalId: signal.id,
     decision: signal.decision,
@@ -79,6 +80,10 @@ export function replaySignal(signal: SignalRecord, candles: Candle[]): Outcome {
   }
   if (!sawCandle || lastClose === null) {
     return { ...base, exitReason: 'NO_DATA', exitPriceUsd: null, pnlPct: null };
+  }
+  // The trade is not finished until its horizon has elapsed; scoring it early would count an open trade.
+  if (nowMs < end) {
+    return { ...base, exitReason: 'PENDING', exitPriceUsd: null, pnlPct: null };
   }
   return finish(base, 'HORIZON', lastClose, signal.entryPriceUsd);
 }
@@ -142,9 +147,11 @@ function stats(outcomes: Outcome[]): GroupStats {
 export function auditSignals(
   signals: SignalRecord[],
   candlesBySymbol: Record<string, Candle[]>,
+  nowMs: number = Date.now(),
 ): { outcomes: Outcome[]; summary: LedgerSummary } {
-  const outcomes = signals.map((s) => replaySignal(s, candlesBySymbol[s.symbol] ?? []));
-  const scored = outcomes.filter((o) => o.exitReason !== 'NO_DATA');
+  const outcomes = signals.map((s) => replaySignal(s, candlesBySymbol[s.symbol] ?? [], nowMs));
+  // Only finished trades are scored. PENDING and NO_DATA are counted, never treated as results.
+  const scored = outcomes.filter((o) => o.exitReason !== 'NO_DATA' && o.exitReason !== 'PENDING');
   const takenIds = new Set(signals.filter((s) => s.decision === 'TAKEN').map((s) => s.id));
   const taken = scored.filter((o) => takenIds.has(o.signalId));
   const missed = scored.filter((o) => !takenIds.has(o.signalId));

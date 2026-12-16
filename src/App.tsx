@@ -55,28 +55,12 @@ import { PriceFilterPanel } from './components/PriceFilterPanel';
 import { SignalHistoryPanel } from './components/SignalHistoryPanel';
 import type { SignalRecord, Candle } from './audit/signalLedger';
 import { recordSnapshots, loadSignals } from './audit/signalRecorder';
-
-/** Browser-backed signal store; never throws when storage is unavailable. */
-const signalStore = {
-  getItem: (k: string): string | null => {
-    try {
-      return window.localStorage.getItem(k);
-    } catch {
-      return null;
-    }
-  },
-  setItem: (k: string, v: string): void => {
-    try {
-      window.localStorage.setItem(k, v);
-    } catch {
-      /* storage unavailable: signals are not persisted this session */
-    }
-  },
-};
-
-// No candle store exists yet, so every signal is reported as NO DATA until one is added.
-const NO_CANDLES: Record<string, Candle[]> = {};
+import { browserKeyValueStore as signalStore } from './audit/browserStore';
+import { loadPriceFilter, applyPriceFilter } from './engine/priceFilter';
 import { GoldenGerm, ScanFilter } from './types';
+
+// Candle storage is not wired to the history panel yet, so outcomes report NO DATA until it is.
+const NO_CANDLES: Record<string, Candle[]> = {};
 import { 
   ShieldCheck, 
   Search, 
@@ -193,7 +177,12 @@ export default function App() {
       if (payload.run) setScanRun(payload.run);
       if (Array.isArray(payload.snapshots)) {
         setSnapshots(payload.snapshots);
-        setSignalRecords(recordSnapshots(signalStore, payload.snapshots));
+        // The user's price filter decides which snapshots are recorded as signals. It is applied
+        // here, on the client, to newly recorded signals only.
+        const priceFilter = loadPriceFilter(signalStore);
+        setSignalRecords(
+          recordSnapshots(signalStore, payload.snapshots, (s) => applyPriceFilter(s.priceUsd, priceFilter).pass),
+        );
         payload.snapshots.forEach((s) => {
           priceAlertService.evaluatePrice(s.symbol, s.priceUsd);
         });
