@@ -51,6 +51,13 @@ import { haptic } from './utils/hapticFeedback';
 import { copyToClipboardSafe } from './utils/clipboard';
 import { get_uniswap_swap_url } from './utils/blockchain';
 import { ScanProgressNotification, ScanStageId } from './components/ScanProgressNotification';
+import { PriceFilterPanel } from './components/PriceFilterPanel';
+import { SignalHistoryPanel } from './components/SignalHistoryPanel';
+import type { SignalRecord, Candle } from './audit/signalLedger';
+
+// No persisted signal store exists yet; history shows its empty state until one is added.
+const NO_SIGNALS: SignalRecord[] = [];
+const NO_CANDLES: Record<string, Candle[]> = {};
 import { GoldenGerm, ScanFilter } from './types';
 import { 
   ShieldCheck, 
@@ -507,6 +514,9 @@ export default function App() {
             </button>
           </div>
         )}
+
+        <PriceFilterPanel />
+        <SignalHistoryPanel signals={NO_SIGNALS} candlesBySymbol={NO_CANDLES} />
 
         {/* Multi-Stage Scan Progress Bar Notification Component */}
         <ScanProgressNotification 
