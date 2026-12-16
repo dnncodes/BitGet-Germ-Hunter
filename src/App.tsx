@@ -54,9 +54,27 @@ import { ScanProgressNotification, ScanStageId } from './components/ScanProgress
 import { PriceFilterPanel } from './components/PriceFilterPanel';
 import { SignalHistoryPanel } from './components/SignalHistoryPanel';
 import type { SignalRecord, Candle } from './audit/signalLedger';
+import { recordSnapshots, loadSignals } from './audit/signalRecorder';
 
-// No persisted signal store exists yet; history shows its empty state until one is added.
-const NO_SIGNALS: SignalRecord[] = [];
+/** Browser-backed signal store; never throws when storage is unavailable. */
+const signalStore = {
+  getItem: (k: string): string | null => {
+    try {
+      return window.localStorage.getItem(k);
+    } catch {
+      return null;
+    }
+  },
+  setItem: (k: string, v: string): void => {
+    try {
+      window.localStorage.setItem(k, v);
+    } catch {
+      /* storage unavailable: signals are not persisted this session */
+    }
+  },
+};
+
+// No candle store exists yet, so every signal is reported as NO DATA until one is added.
 const NO_CANDLES: Record<string, Candle[]> = {};
 import { GoldenGerm, ScanFilter } from './types';
 import { 
@@ -86,6 +104,7 @@ export type QuickSortOption =
 export default function App() {
   const { user, isAdmin, watchlist } = useFirebase();
   const [scanRun, setScanRun] = useState<ScanRun | null>(null);
+  const [signalRecords, setSignalRecords] = useState<SignalRecord[]>(() => loadSignals(signalStore));
   const [snapshots, setSnapshots] = useState<GermSnapshot[]>([]);
   const [scanConfig, setScanConfig] = useState<ScanConfig>(DEFAULT_SCAN_CONFIG);
   const [alertDeliveries, setAlertDeliveries] = useState<AlertDelivery[]>([]);
@@ -174,6 +193,7 @@ export default function App() {
       if (payload.run) setScanRun(payload.run);
       if (Array.isArray(payload.snapshots)) {
         setSnapshots(payload.snapshots);
+        setSignalRecords(recordSnapshots(signalStore, payload.snapshots));
         payload.snapshots.forEach((s) => {
           priceAlertService.evaluatePrice(s.symbol, s.priceUsd);
         });
@@ -516,7 +536,7 @@ export default function App() {
         )}
 
         <PriceFilterPanel />
-        <SignalHistoryPanel signals={NO_SIGNALS} candlesBySymbol={NO_CANDLES} />
+        <SignalHistoryPanel signals={signalRecords} candlesBySymbol={NO_CANDLES} />
 
         {/* Multi-Stage Scan Progress Bar Notification Component */}
         <ScanProgressNotification 
