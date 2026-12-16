@@ -63,7 +63,7 @@ test('an unfinished trade is PENDING and is not scored', () => {
   const o = replaySignal(sig(), [c(T0, 1.05, 0.98, 1.04)], T0 + H);
   assert.equal(o.exitReason, 'PENDING');
   assert.equal(o.pnlPct, null);
-  const { summary } = auditSignals([sig()], { ABCUSDT: [c(T0, 1.05, 0.98, 1.04)] }, T0 + H);
+  const { summary } = auditSignals([sig()], { s1: [c(T0, 1.05, 0.98, 1.04)] }, T0 + H);
   assert.equal(summary.withData, 0);
   assert.equal(summary.all.count, 0);
 });
@@ -86,8 +86,8 @@ test('audit separates taken from missed and excludes NO_DATA from statistics', (
     sig({ id: 'c', decision: 'FILTERED_OUT', symbol: 'NODATAUSDT' }), // no data
   ];
   const { summary } = auditSignals(signals, {
-    ABCUSDT: [c(T0, 1.25, 0.99, 1.2)],
-    XYZUSDT: [c(T0, 1.0, 0.85, 0.9)],
+    a: [c(T0, 1.25, 0.99, 1.2)],
+    b: [c(T0, 1.0, 0.85, 0.9)],
   });
   assert.equal(summary.totalSignals, 3);
   assert.equal(summary.withData, 2);

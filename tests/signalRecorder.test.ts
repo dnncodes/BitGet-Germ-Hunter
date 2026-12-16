@@ -39,7 +39,8 @@ test('only QUALIFIED snapshots become signals, with reference parameters', () =>
   assert.ok(s);
   assert.equal(s.stopPct, REFERENCE_PARAMS.stopPct);
   assert.equal(s.targetPct, REFERENCE_PARAMS.targetPct);
-  assert.equal(s.decision, 'NOT_ACTED');
+  // Paper trading is automatic by default, so each qualified signal is taken as a paper trade.
+  assert.equal(s.decision, 'TAKEN');
 });
 
 test('invalid price or time yields no signal', () => {

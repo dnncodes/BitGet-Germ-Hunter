@@ -3,7 +3,8 @@ import { auditSignals, Candle, SignalRecord, GroupStats } from '../audit/signalL
 
 interface Props {
   signals: SignalRecord[];
-  candlesBySymbol: Record<string, Candle[]>;
+  /** Candles keyed by signal id. Signals without an entry report NO DATA. */
+  candlesBySignalId: Record<string, Candle[]>;
 }
 
 const pct = (v: number | null) => (v === null ? 'N/A' : `${(v * 100).toFixed(1)}%`);
@@ -18,10 +19,10 @@ const Stat: React.FC<{ label: string; stats: GroupStats }> = ({ label, stats }) 
   </div>
 );
 
-export const SignalHistoryPanel: React.FC<Props> = ({ signals, candlesBySymbol }) => {
+export const SignalHistoryPanel: React.FC<Props> = ({ signals, candlesBySignalId }) => {
   const { outcomes, summary } = useMemo(
-    () => auditSignals(signals, candlesBySymbol),
-    [signals, candlesBySymbol],
+    () => auditSignals(signals, candlesBySignalId),
+    [signals, candlesBySignalId],
   );
 
   return (

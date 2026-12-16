@@ -6,13 +6,16 @@
  * These are NOT trading recommendations and are shown as such in the UI.
  */
 
-import { SignalRecord, SignalDecision } from './signalLedger';
+import { SignalRecord, SignalDecision, CandleRefs } from './signalLedger';
 
 export const REFERENCE_PARAMS = {
   stopPct: 0.1,
   targetPct: 0.2,
   horizonHours: 24,
 } as const;
+
+/** Paper trading is on by default and applies to every recorded signal. */
+export const PAPER_TRADING_AUTOMATIC = true;
 
 export const SIGNAL_STORAGE_KEY = 'germ.signals.v1';
 export const MAX_STORED_SIGNALS = 500;
@@ -24,6 +27,24 @@ export interface SnapshotLike {
   fetchedAt: string;
   priceUsd: number;
   status: string;
+  chain?: string;
+  pairAddress?: string;
+}
+
+const BITGET_SYMBOL_SHAPE = /^[A-Z0-9]{2,20}$/;
+
+/**
+ * Candle references for a signal: the DEX pool (if the snapshot has a valid one) and the Bitget
+ * spot symbol (if the token symbol has a valid shape). Shape checks here only decide what to try;
+ * the server re-validates every value before any outbound request.
+ */
+export function candleRefsFor(snap: SnapshotLike): CandleRefs {
+  const refs: CandleRefs = {};
+  if (snap.chain && snap.pairAddress && snap.pairAddress.length >= 20) {
+    refs.pool = { chain: snap.chain.toLowerCase(), address: snap.pairAddress };
+  }
+  if (BITGET_SYMBOL_SHAPE.test(snap.symbol)) refs.bitgetSymbol = `${snap.symbol}USDT`;
+  return refs;
 }
 
 export interface KeyValueStore {
@@ -35,8 +56,9 @@ export interface KeyValueStore {
 export function snapshotToSignal(snap: SnapshotLike): SignalRecord | null {
   if (snap.status !== 'QUALIFIED') return null;
   if (!(snap.priceUsd > 0) || !Number.isFinite(Date.parse(snap.fetchedAt))) return null;
-  // No user-action flow exists yet, so every recorded signal is NOT_ACTED.
-  const decision: SignalDecision = 'NOT_ACTED';
+  // Automatic paper trading: every recorded signal is taken as a paper trade. The paper trade is
+  // scored by the ledger against candles. Real orders are a separate path and are not created here.
+  const decision: SignalDecision = PAPER_TRADING_AUTOMATIC ? 'TAKEN' : 'NOT_ACTED';
   return {
     id: snap.id,
     symbol: snap.symbol,
@@ -46,6 +68,7 @@ export function snapshotToSignal(snap: SnapshotLike): SignalRecord | null {
     targetPct: REFERENCE_PARAMS.targetPct,
     horizonHours: REFERENCE_PARAMS.horizonHours,
     decision,
+    candleRefs: candleRefsFor(snap),
   };
 }
 

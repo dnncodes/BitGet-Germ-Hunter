@@ -13,9 +13,16 @@
 
 export type SignalDecision = 'TAKEN' | 'SKIPPED_BY_USER' | 'FILTERED_OUT' | 'NOT_ACTED';
 
+/** Where to fetch candles for a signal. The server re-validates every field. */
+export interface CandleRefs {
+  pool?: { chain: string; address: string };
+  bitgetSymbol?: string;
+}
+
 export interface SignalRecord {
   id: string;
   symbol: string;
+  candleRefs?: CandleRefs;
   generatedAt: string; // ISO-8601 UTC
   entryPriceUsd: number;
   stopPct: number; // positive fraction, e.g. 0.1 = 10% below entry
@@ -144,12 +151,16 @@ function stats(outcomes: Outcome[]): GroupStats {
  * Builds the audit summary. `candlesBySymbol` supplies the price path for each symbol.
  * Missing candles for a symbol produce NO_DATA outcomes, which are counted but not scored.
  */
+/**
+ * Candles are keyed by signal id, because one symbol can trade in several pools with different
+ * price paths. Signals without an entry get no candles and are reported as NO_DATA.
+ */
 export function auditSignals(
   signals: SignalRecord[],
-  candlesBySymbol: Record<string, Candle[]>,
+  candlesBySignalId: Record<string, Candle[]>,
   nowMs: number = Date.now(),
 ): { outcomes: Outcome[]; summary: LedgerSummary } {
-  const outcomes = signals.map((s) => replaySignal(s, candlesBySymbol[s.symbol] ?? [], nowMs));
+  const outcomes = signals.map((s) => replaySignal(s, candlesBySignalId[s.id] ?? [], nowMs));
   // Only finished trades are scored. PENDING and NO_DATA are counted, never treated as results.
   const scored = outcomes.filter((o) => o.exitReason !== 'NO_DATA' && o.exitReason !== 'PENDING');
   const takenIds = new Set(signals.filter((s) => s.decision === 'TAKEN').map((s) => s.id));

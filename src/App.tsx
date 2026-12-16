@@ -56,11 +56,10 @@ import { SignalHistoryPanel } from './components/SignalHistoryPanel';
 import type { SignalRecord, Candle } from './audit/signalLedger';
 import { recordSnapshots, loadSignals } from './audit/signalRecorder';
 import { browserKeyValueStore as signalStore } from './audit/browserStore';
+import { loadCandlesForSignals } from './audit/candleClient';
 import { loadPriceFilter, applyPriceFilter } from './engine/priceFilter';
 import { GoldenGerm, ScanFilter } from './types';
 
-// Candle storage is not wired to the history panel yet, so outcomes report NO DATA until it is.
-const NO_CANDLES: Record<string, Candle[]> = {};
 import { 
   ShieldCheck, 
   Search, 
@@ -89,6 +88,24 @@ export default function App() {
   const { user, isAdmin, watchlist } = useFirebase();
   const [scanRun, setScanRun] = useState<ScanRun | null>(null);
   const [signalRecords, setSignalRecords] = useState<SignalRecord[]>(() => loadSignals(signalStore));
+  const [candlesById, setCandlesById] = useState<Record<string, Candle[]>>({});
+
+  // Fetch candles only for signals not yet loaded. Failed lookups stay absent and report NO DATA.
+  useEffect(() => {
+    let cancelled = false;
+    const pending = signalRecords.filter((s) => s.candleRefs && !candlesById[s.id]);
+    if (pending.length === 0) return;
+    loadCandlesForSignals(pending, (url) => fetch(url)).then((found) => {
+      if (!cancelled && Object.keys(found).length > 0) {
+        setCandlesById((prev) => ({ ...prev, ...found }));
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+    // candlesById is intentionally read but not a dependency: adding it would refetch on every load.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [signalRecords]);
   const [snapshots, setSnapshots] = useState<GermSnapshot[]>([]);
   const [scanConfig, setScanConfig] = useState<ScanConfig>(DEFAULT_SCAN_CONFIG);
   const [alertDeliveries, setAlertDeliveries] = useState<AlertDelivery[]>([]);
@@ -525,7 +542,7 @@ export default function App() {
         )}
 
         <PriceFilterPanel />
-        <SignalHistoryPanel signals={signalRecords} candlesBySymbol={NO_CANDLES} />
+        <SignalHistoryPanel signals={signalRecords} candlesBySignalId={candlesById} />
 
         {/* Multi-Stage Scan Progress Bar Notification Component */}
         <ScanProgressNotification 
