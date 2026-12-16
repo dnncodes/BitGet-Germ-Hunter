@@ -304,7 +304,9 @@ export const BitgetQuantSniperConsole: React.FC<BitgetQuantSniperConsoleProps> =
         `${activeSnapshot.status}: ${activeSnapshot.disqualificationReasons[0] || 'Failed hard elimination gates'}`
       );
     }
-    if (activeSnapshot.priceUsd <= 0 || activeSnapshot.priceUsd > scanConfig.maxPriceUsd) {
+    if (activeSnapshot.priceUsd <= 0) {
+      blocks.push('INVALID_PRICE: non-positive price');
+    } else if (scanConfig.enforceUnitPriceCeiling && activeSnapshot.priceUsd > scanConfig.maxPriceUsd) {
       blocks.push(
         `PRICE_CEILING: ${formatPriceUsd(activeSnapshot.priceUsd)} exceeds $${scanConfig.maxPriceUsd.toFixed(2)}`
       );

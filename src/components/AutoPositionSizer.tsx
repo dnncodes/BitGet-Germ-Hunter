@@ -84,11 +84,15 @@ export const AutoPositionSizer: React.FC<AutoPositionSizerProps> = ({
     let optimalPositionDollar = slDecimal > 0 ? (maxRiskDollar / slDecimal) : 0;
 
     // 3. Asymmetric Score Modifier: If score >= 90, slight booster (1.15x), if < 70, conservative (0.8x)
-    const auditScore = selectedGem?.audit?.asymmetric_score ?? 80;
-    let scoreMultiplier = 1.0;
-    if (auditScore >= 90) scoreMultiplier = 1.15;
-    else if (auditScore >= 80) scoreMultiplier = 1.0;
-    else scoreMultiplier = 0.85;
+    // No score => no evidence-based adjustment. Policy (audit C-3): size conservatively (0.5x),
+    // never assume a neutral or strong score.
+    const auditScore = selectedGem?.audit?.asymmetric_score;
+    let scoreMultiplier = 0.5;
+    if (typeof auditScore === 'number' && Number.isFinite(auditScore)) {
+      if (auditScore >= 90) scoreMultiplier = 1.15;
+      else if (auditScore >= 80) scoreMultiplier = 1.0;
+      else scoreMultiplier = 0.85;
+    }
 
     const scoreAdjustedDollar = optimalPositionDollar * scoreMultiplier;
 
@@ -266,7 +270,7 @@ export const AutoPositionSizer: React.FC<AutoPositionSizerProps> = ({
           <div className="text-right">
             <div className="text-[9px] text-gray-500 uppercase">Asym Score</div>
             <div className="text-xs font-bold text-[#D4AF37]">
-              {selectedGem?.audit.asymmetric_score ?? 85}/100
+              {selectedGem?.audit.asymmetric_score ?? 'N/A'}{typeof selectedGem?.audit.asymmetric_score === 'number' ? '/100' : ''}
             </div>
           </div>
         </div>

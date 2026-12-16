@@ -1,7 +1,6 @@
 // src/hooks/usePriceFeedWithTrailingStop.ts
 import { useEffect, useState } from 'react';
 import { useTrailingStop } from '../utils/simulation';
-import { BitgetCredentials, bitgetFetch } from '../utils/bitgetSigner';
 
 /**
  * Live price feed + trailing stop logic.
@@ -9,7 +8,6 @@ import { BitgetCredentials, bitgetFetch } from '../utils/bitgetSigner';
  * - Triggers exit when drawdown >= trailingPct.
  */
 export function usePriceFeedWithTrailingStop(
-  creds: BitgetCredentials | null,
   symbol: string,
   entryPrice: number,
   trailingPct: number,
@@ -23,15 +21,18 @@ export function usePriceFeedWithTrailingStop(
   );
 
   useEffect(() => {
-    if (!creds) return;
+    // Price is read from the server's public ticker route. The browser never
+    // holds or uses the Bitget API secret (audit H-1).
+    if (!symbol) return;
 
     let cancelled = false;
 
     const fetchPrice = async () => {
       try {
-        // Bitget ticker endpoint (adjust path as needed)
-        const res = await bitgetFetch(creds, 'GET', `/api/v2/market/ticker`, { symbol });
-        const price = Number(res?.data?.lastPr);
+        const res = await fetch(`/api/bitget/ticker?symbol=${encodeURIComponent(symbol)}`);
+        if (!res.ok) throw new Error(`ticker HTTP ${res.status}`);
+        const body = await res.json();
+        const price = Number(body?.ticker?.lastPr);
         if (!cancelled && !isNaN(price)) {
           setCurrentPrice(price);
         }
@@ -47,7 +48,7 @@ export function usePriceFeedWithTrailingStop(
       cancelled = true;
       clearInterval(id);
     };
-  }, [creds, symbol, pollIntervalMs]);
+  }, [symbol, pollIntervalMs]);
 
   return { currentPrice, shouldExit, peakPrice, drawdownPct };
 }

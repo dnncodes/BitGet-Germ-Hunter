@@ -15,7 +15,7 @@ import { BitgetSnipeModal } from './BitgetSnipeModal';
 import { SmartProfitTracker } from './SmartProfitTracker';
 import { VolatilityRiskOverlay } from './VolatilityRiskOverlay';
 import { ArrsExplainabilityModal } from './ArrsExplainabilityModal';
-import { arrsRating, computeARRS } from '../scoring/arrs';
+import { arrsRating } from '../scoring/arrs';
 import { priceAlertService, PriceAlertItem } from '../utils/priceAlertService';
 import { haptic } from '../utils/hapticFeedback';
 import { copyToClipboardSafe } from '../utils/clipboard';
@@ -388,7 +388,7 @@ export const GoldenGermCard: React.FC<GoldenGermCardProps> = ({ gem, onOpenTeleg
     const catalystStr = gem.QUALITATIVE_ANALYSIS?.catalyst_next_60_days || (gem.QUALITATIVE_ANALYSIS as any)?.catalyst_30_90_days || 'Tier-1 DEX volume surge & ecosystem expansion';
     const targetPriceStr = (gem.ACTION as any)?.target_price || gem.ACTION?.entry_zone || '$1.00';
     const recStr = gem.ACTION?.recommendation || 'BUY';
-    const asymmetricScore = gem.audit?.asymmetric_score ?? 92;
+    const asymmetricScore = gem.audit?.asymmetric_score ?? 'N/A';
     const supportPrice = gem.QUANTITATIVE_ANALYSIS?.technical_analysis?.key_levels?.support ?? Number((gem.current_price * 0.82).toFixed(4));
     const resistancePrice = gem.QUANTITATIVE_ANALYSIS?.technical_analysis?.key_levels?.resistance ?? Number((gem.current_price * 1.35).toFixed(4));
     const smartMoneyStr = gem.QUANTITATIVE_ANALYSIS?.on_chain_metrics?.smart_money_flow || '+24h Net DEX Accumulation';
@@ -1195,7 +1195,7 @@ CA: \`${gem.contract_address}\``;
 
           <div 
             className="flex items-center space-x-1.5 cursor-help"
-            title={`ARRS ${gem.audit.asymmetric_score}/100: 30% Liquidity Depth + 25% Narrative Velocity + 25% Smart Money Flow + 20% Unlock Protection.`}
+            title={`Composite ${gem.audit.asymmetric_score}/100 = 75% quantitative score + 25% qualitative score. Click the ARRS panel for its own strict breakdown.`}
           >
             <span className="text-gray-500">ARRS:</span>
             {(() => {

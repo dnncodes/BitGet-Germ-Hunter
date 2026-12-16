@@ -471,3 +471,60 @@ request to "begin with the independent audit" require. The implementation phases
 **not started**: several fixes change user-visible scoring and would need the user's approval for the
 direction they take (for example, whether to keep a price-based screen as a beginner filter). I can start
 with the "immediate critical fixes" in §10 on request.
+
+
+---
+
+## 14. Remediation log (implementation phase, this branch)
+
+Verification at the end of this phase: `npx tsc --noEmit` exit 0; `npx tsx --test tests/*.ts` **89 pass, 0 fail**;
+`npm run build` exit 0 (client and server bundles). Live provider behaviour is still **not verified**
+(no network access to the providers from the sandbox).
+
+### 14.1 Audit findings: status after remediation
+
+| ID | Finding | Status | What changed |
+|---|---|---|---|
+| C-1 | Unit-price gate selects on price | FIXED (default); legacy opt-in kept | `enforceUnitPriceCeiling` (default `false`) gates `quantEngine`, the candidate prefilter in `liveScanWorker`, the narrative label, and the trade console. Invalid prices still block. Tests: `tests/quantEngine.test.ts`. |
+| C-2 | ARRS fabricates missing inputs; modal hardcodes $380k and 4.2× volume | FIXED | Single strict implementation `src/scoring/quantMetrics.ts` returns `DATA_INCOMPLETE` with no score when any input is missing. Defaulting `computeQuantMetrics` deleted. Modal rewritten. Tests: `tests/quantMetrics.test.ts` (9 cases). |
+| C-3 | Fallback scores shown as real (`?? 92`, `?? 85`, `|| 88`) | FIXED | Replaced with `N/A`. `AutoPositionSizer` now uses **0.5×** size when the score is missing. This is a policy choice; change it if you prefer another value. |
+| H-1 | Browser holds and uses the Bitget secret | PARTIALLY FIXED | Trailing-stop price feed now calls the server's public ticker route; the hook no longer touches credentials. **Still open:** `bitgetSigner.ts` (client-side signing) and the onboarding and API-key modals still collect the secret in the browser. |
+| H-2 | Unauthenticated routes | PARTIALLY FIXED | `/api/telegram-webhook-ping` and `/api/review-queue` now require a Firebase ID token; the diagnostic UI sends it. **Open (product decision):** `/api/scans/run`, `/api/scan-ai`, `/api/analyze-custom-token` are called anonymously by the public UI, so requiring sign-in would change access. |
+| H-3 | Static data presented as live | PARTIALLY FIXED | False Telegram "live calls" text replaced. Dead modules `src/data/goldenGerms.ts` and `src/data/telegramFeeds.ts` deleted (recoverable from git). **Open:** static equity sentiment values in `goldenAssets.ts` still lack a per-field "STATIC" label. |
+| H-4 | Three ARRS formulas in circulation | PARTIALLY FIXED | Single ARRS implementation. Card tooltip corrected to describe the composite. **Open:** `ArchitectureBlueprint.tsx` still shows the old text formula. |
+| H-5 | No validation of weights | OPEN | Backtest harness added (`src/backtest/walkForward.ts`); no historical dataset, so **no weight is validated**. |
+| H-6 | Trailing stop probably never receives a price | PARTIALLY FIXED | Now uses the server route. The server's REST path `/api/v2/spot/market/tickers` is still **unverified against Bitget's live API**. |
+| H-7 | Candidates qualify without verified provenance | FIXED | Fewer than 3 verified provenance fields → `WATCH` with `DATA_INCOMPLETE`. Tests: `tests/phase1Regression.test.ts`. |
+| M-1 | Hardcoded admin emails | OPEN | |
+| M-2 | Dead data modules | FIXED | Deleted (git history retains them). |
+| M-3 | Flat 0.1% fee constant | OPEN in UI; FIXED in new code | `src/beginner/budget.ts` refuses to evaluate without a verified fee. |
+| M-4 | $1000 default order ceiling for a $100 account | OPEN | Configuration decision. |
+| M-6 | Test gap for ARRS | FIXED | 9 ARRS tests plus the platform suite. |
+
+### 14.2 Corrections to the original audit
+
+- **`/api/security/commit-parameters` (finding H-2):** I described it as state-changing. It always returns
+  HTTP 503 and writes nothing. It is a disabled stub, so no action was needed. The report's H-2 list is corrected here.
+- **ARRS card score (finding C-2 scope):** the card's headline number is the snapshot `compositeScore`, not
+  the ARRS formula. The fabricated inputs affected only the explainability modal. Section 3 has been
+  annotated accordingly.
+- **Narrative-stripping coverage:** the audit said it was "not tested"; `tests/quantEngine.test.ts:437-439`
+  does assert at least three stripped claims. Numeric-hallucination coverage is still untested.
+
+### 14.3 Phases 1–9: honest status
+
+| Phase | Scope | Status |
+|---|---|---|
+| 1 | Critical fixes | **Mostly done.** Open items above are either product decisions or follow-ups. |
+| 2 | Bitget market data | **Partial.** Instrument registry, candle normaliser, and gap detection are built and tested on synthetic fixtures. **Not built:** REST client, WebSocket streams, reconnection, reconciliation. Payload field names are unverified against live responses. |
+| 3 | Bitget account and trading | **Not built.** Keys must stay server-side with encryption and read-only scope. Order execution needs the precheck list from the specification, idempotency, and fill reconciliation. None of this exists yet. |
+| 4 | Wallet and multichain | **Registry only.** `src/wallet/capabilities.ts` defaults every capability to UNVERIFIED. The Bitget Wallet chain list conflicts across sources, so no chain is marked supported. No WalletConnect or injected-provider integration. |
+| 5 | Discovery pipeline | **Partial.** Token identity (chain + contract), three-tier security verdicts with critical override, and the stage lifecycle are built and tested. **Not wired** into the live scanner. |
+| 6 | Price action, volume profile, supply and liquidity | **Built and tested** as pure functions (`src/analytics/`). Hand-computed expectations. **Not yet** displayed in the UI or used by the scanner. |
+| 7 | MCP and plugin governance | **Governance layer only** (`src/mcp/pluginRegistry.ts`): licence gating, consent, rate limits, untrusted-result wrapper. No MCP servers connected. |
+| 8 | Quantitative research, beginner, portfolio | **Calculators built and tested**: `src/beginner/budget.ts` (requires verified fee and spread), `src/portfolio/pnl.ts` (average cost, transfer de-duplication). **Not built:** equity model, UI, alerts. |
+| 9 | Backtest and acceptance | **Harness only**: walk-forward splits, costs, metrics, precision and recall. **No historical data, no backtest run, no evidence of an edge.** |
+
+**Not done in this phase:** charting integration (Lightweight Charts is Apache-2.0; Advanced Charts requires a
+licence), UI navigation restructure, live Bitget and provider testing, and wiring the new modules into the
+product. The new modules are tested libraries, not product features yet.

@@ -39,7 +39,7 @@ interface Trend7dData {
   supportPrice: number;
   resistancePrice: number;
   invalidationStop: number;
-  asymmetricScore: number;
+  asymmetricScore: number | null;
   target5x: number;
   target10x: number;
   points: PricePoint[];
@@ -126,7 +126,7 @@ function generateFallback7dData(gem: GoldenGerm): Trend7dData {
     supportPrice: Number(supportPrice.toFixed(basePrice < 0.01 ? 6 : 4)),
     resistancePrice: Number(resistancePrice.toFixed(basePrice < 0.01 ? 6 : 4)),
     invalidationStop: Number(invalidationStop.toFixed(basePrice < 0.01 ? 6 : 4)),
-    asymmetricScore: gem.audit.asymmetric_score || 88,
+    asymmetricScore: typeof gem.audit.asymmetric_score === 'number' ? gem.audit.asymmetric_score : null,
     target5x: Number(target5x.toFixed(basePrice < 0.01 ? 6 : 4)),
     target10x: Number(target10x.toFixed(basePrice < 0.01 ? 6 : 4)),
     points,

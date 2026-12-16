@@ -10,6 +10,7 @@ import {
   AlertTriangle,
 } from 'lucide-react';
 import { haptic } from '../utils/hapticFeedback';
+import { getFirebaseIdToken } from '../firebase';
 
 interface DiagnosticResult {
   status: 'idle' | 'checking' | 'connected' | 'unconfigured' | 'failed';
@@ -40,9 +41,13 @@ export const TelegramWebhookDiagnostic: React.FC = () => {
     }
 
     try {
+      const idToken = await getFirebaseIdToken();
+      if (!idToken) {
+        throw new Error('Sign in is required to run the Telegram diagnostic.');
+      }
       const res = await fetch('/api/telegram-webhook-ping', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${idToken}` },
         body: JSON.stringify({}),
       });
 

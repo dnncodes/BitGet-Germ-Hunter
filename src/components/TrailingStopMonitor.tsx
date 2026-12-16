@@ -1,7 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { ShieldAlert, Radio, Play, Pause, AlertTriangle } from 'lucide-react';
 import { usePriceFeedWithTrailingStop } from '../hooks/usePriceFeedWithTrailingStop';
-import { useExchangeVault } from '../utils/vault';
 import { haptic } from '../utils/hapticFeedback';
 
 interface TrailingStopMonitorProps {
@@ -19,13 +18,9 @@ export const TrailingStopMonitor: React.FC<TrailingStopMonitorProps> = ({
   const [isArmed, setIsArmed] = useState(false);
   const [exitNotice, setExitNotice] = useState<string | null>(null);
 
-  const { getCredentials } = useExchangeVault();
-  const creds = getCredentials();
-
   const hasActivePosition = Boolean(symbol && entryPrice > 0);
 
   const { currentPrice, shouldExit, peakPrice, drawdownPct } = usePriceFeedWithTrailingStop(
-    creds,
     hasActivePosition ? symbol : '',
     hasActivePosition ? entryPrice : 0,
     trailingPct,

@@ -55,7 +55,7 @@ export const SCAN_STAGES: ScanStageInfo[] = [
     id: 'AI_GROUNDING',
     label: 'Stage 3/5: Gemini 3.8 Flash & Telegram Alpha Grounding',
     shortLabel: 'AI Grounding',
-    detail: 'Synthesizing live smart money calls from 6 Telegram Alpha channels and token unlock schedules.',
+    detail: 'Synthesizing a grounded narrative from verified snapshot data. Telegram channel ingestion is not connected.',
     targetProgress: 68
   },
   {

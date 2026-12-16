@@ -14,7 +14,8 @@ import {
   BarChart2
 } from 'lucide-react';
 import { GoldenGerm } from '../types';
-import { computeQuantMetrics, formatUsdSafe } from '../types/schemas';
+import { formatUsdSafe } from '../types/schemas';
+import { computeArrs } from '../scoring/quantMetrics';
 
 interface ArrsExplainabilityModalProps {
   isOpen: boolean;
@@ -30,19 +31,49 @@ export const ArrsExplainabilityModal: React.FC<ArrsExplainabilityModalProps> = (
   if (!isOpen) return null;
 
   const narrativeStr = gem.QUALITATIVE_ANALYSIS?.narrative || 'Autonomous Protocol';
-  const narrativeScore = gem.audit?.asymmetric_score || 92;
 
-  // Calculate high-precision quant metrics
-  const quant = computeQuantMetrics({
-    marketCap: gem.market_cap,
-    fdv: gem.fdv,
-    liquidityUsd: gem.liquidity,
-    volume24hUsd: gem.liquidity * 4.2,
-    unlocksNext90DaysPct: parseFloat(String(gem.QUANTITATIVE_ANALYSIS?.tokenomics?.unlocks_next_90_days || '3.5').replace(/[^0-9.]/g, '')) || 3.5,
-    whaleNetFlow24hUsd: 380_000,
-    top10ConcentrationPct: parseFloat(String(gem.QUANTITATIVE_ANALYSIS?.on_chain_metrics?.top_10_holder_concentration || '24').replace(/[^0-9.]/g, '')) || 24,
-    narrativeScore
+  // Strict ARRS: every input is measured or null. Nothing is defaulted.
+  const parsePct = (raw: unknown): number | null => {
+    if (typeof raw === 'number') return Number.isFinite(raw) ? raw : null;
+    if (typeof raw !== 'string') return null;
+    const m = raw.match(/-?\d+(\.\d+)?/);
+    return m ? parseFloat(m[0]) : null;
+  };
+  const quant = computeArrs({
+    marketCapUsd: Number.isFinite(gem.market_cap) ? gem.market_cap : null,
+    fdvUsd: Number.isFinite(gem.fdv) ? gem.fdv : null,
+    liquidityUsd: Number.isFinite(gem.liquidity) ? gem.liquidity : null,
+    volume24hUsd: Number.isFinite(gem.dex_volume_24h) ? (gem.dex_volume_24h as number) : null,
+    unlockPct90d: parsePct(gem.QUANTITATIVE_ANALYSIS?.tokenomics?.unlocks_next_90_days),
+    top10HolderPct: gem.live_snapshot?.holderConcentrationPct ?? null,
+    narrativeScore: gem.live_snapshot?.qualScore ?? null,
+    // No attributed smart-money source is ingested yet: never fabricate a flow figure.
+    smartMoneyNetFlow24hUsd: null,
+    teamLockType: null,
+    buyTaxPct: null,
+    sellTaxPct: null,
+    isHoneypot: null,
   });
+
+  if (quant.status !== 'COMPLETE') {
+    const fmt = (v: number | null) => (v === null ? 'N/A' : String(v));
+    return (
+      <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-black/80 backdrop-blur-sm">
+        <div className="bg-[#0A0A0A] border border-amber-400/40 max-w-md w-full p-5 space-y-3 font-mono text-sm">
+          <div className="text-amber-400 font-bold">ARRS: DATA INCOMPLETE — NO SCORE</div>
+          <p className="text-gray-400 text-xs">
+            {gem.token_name} (${gem.ticker}). A score is shown only when every input is measured.
+            Missing inputs: <span className="text-white">{quant.missingInputs.join(', ') || 'n/a'}</span>.
+          </p>
+          <div className="text-xs text-gray-300">
+            VLV: <strong>{fmt(quant.vlv)}</strong> · Dilution (FDV/MCap): <strong>{fmt(quant.dilutionIndex)}</strong>
+          </div>
+          <div className="text-xs text-gray-400">Narrative: {narrativeStr}</div>
+          <button onClick={onClose} className="w-full border border-white/20 py-2 text-xs hover:bg-white/5">CLOSE</button>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-black/80 backdrop-blur-sm">
@@ -104,7 +135,7 @@ export const ArrsExplainabilityModal: React.FC<ArrsExplainabilityModalProps> = (
                   Target: ≥$250k pool, healthy velocity 3-12x without wash trading.
                 </div>
                 <div className="w-full bg-black h-1.5 rounded-full overflow-hidden">
-                  <div className="bg-blue-400 h-full" style={{ width: `${quant.arrsBreakdown.liquidityDepthScore}%` }} />
+                  <div className="bg-blue-400 h-full" style={{ width: `${quant.breakdown.liquidityDepthScore}%` }} />
                 </div>
               </div>
 
@@ -124,7 +155,7 @@ export const ArrsExplainabilityModal: React.FC<ArrsExplainabilityModalProps> = (
                   Evaluated via 6 alpha channels, social velocity, and catalyst proximity.
                 </div>
                 <div className="w-full bg-black h-1.5 rounded-full overflow-hidden">
-                  <div className="bg-[#D4AF37] h-full" style={{ width: `${quant.arrsBreakdown.narrativeStrengthScore}%` }} />
+                  <div className="bg-[#D4AF37] h-full" style={{ width: `${quant.breakdown.narrativeStrengthScore}%` }} />
                 </div>
               </div>
 
@@ -138,13 +169,13 @@ export const ArrsExplainabilityModal: React.FC<ArrsExplainabilityModalProps> = (
                   <span className="text-[#00FF41] font-bold">25% Weight</span>
                 </div>
                 <div className="text-gray-300">
-                  Net Flow: <strong className="text-[#00FF41]">+{formatUsdSafe(quant.smnf24hUsd)} (24h)</strong>
+                  Net Flow: <strong className="text-[#00FF41]">+{formatUsdSafe(quant.smartMoneyNetFlow24hUsd)} (24h)</strong>
                 </div>
                 <div className="text-[10px] text-gray-500">
                   Requires net positive smart money wallet transactions over 24h.
                 </div>
                 <div className="w-full bg-black h-1.5 rounded-full overflow-hidden">
-                  <div className="bg-[#00FF41] h-full" style={{ width: `${quant.arrsBreakdown.whaleAccumulationScore}%` }} />
+                  <div className="bg-[#00FF41] h-full" style={{ width: `${quant.breakdown.whaleAccumulationScore}%` }} />
                 </div>
               </div>
 
@@ -164,7 +195,7 @@ export const ArrsExplainabilityModal: React.FC<ArrsExplainabilityModalProps> = (
                   Institutional ceiling: ≤10% total circulating dilution in 90 days.
                 </div>
                 <div className="w-full bg-black h-1.5 rounded-full overflow-hidden">
-                  <div className="bg-purple-400 h-full" style={{ width: `${quant.arrsBreakdown.unlockPressureScore}%` }} />
+                  <div className="bg-purple-400 h-full" style={{ width: `${quant.breakdown.unlockPressureScore}%` }} />
                 </div>
               </div>
 
@@ -187,21 +218,21 @@ export const ArrsExplainabilityModal: React.FC<ArrsExplainabilityModalProps> = (
 
               <div className="p-3 bg-black border border-[#222]">
                 <span className="text-[10px] text-gray-500 block">DILUTION INDEX (DI)</span>
-                <span className={`text-sm font-bold ${quant.diFlagged ? 'text-amber-400' : 'text-[#00FF41]'}`}>
-                  {quant.di}x
+                <span className={`text-sm font-bold ${((quant.dilutionIndex ?? 0) > 3) ? 'text-amber-400' : 'text-[#00FF41]'}`}>
+                  {quant.dilutionIndex ?? 'N/A'}x
                 </span>
                 <span className="text-[9px] text-gray-400 block">CEIL ≤3.0x</span>
               </div>
 
               <div className="p-3 bg-black border border-[#222]">
                 <span className="text-[10px] text-gray-500 block">SMNF (24H)</span>
-                <span className="text-sm font-bold text-[#00FF41]">+{formatUsdSafe(quant.smnf24hUsd)}</span>
+                <span className="text-sm font-bold text-[#00FF41]">+{formatUsdSafe(quant.smartMoneyNetFlow24hUsd)}</span>
                 <span className="text-[9px] text-[#00FF41] block">NET INFLOW</span>
               </div>
 
               <div className="p-3 bg-black border border-[#222]">
                 <span className="text-[10px] text-gray-500 block">HDI TOP-10</span>
-                <span className="text-sm font-bold text-white">{quant.hdiTop10Pct}%</span>
+                <span className="text-sm font-bold text-white">{quant.top10HolderPct}%</span>
                 <span className="text-[9px] text-[#00FF41] block">CEIL ≤40%</span>
               </div>
             </div>

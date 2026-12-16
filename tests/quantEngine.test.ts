@@ -65,21 +65,31 @@ function makeCandidate(overrides: Partial<RawTokenCandidate> = {}): RawTokenCand
   };
 }
 
-test('Sub-$1.00 Price Ceiling Gate blocks >$1.00 by default and respects adjustable ceiling', () => {
+test('unit-price ceiling is NOT a selection gate by default (audit C-1)', () => {
   const nowMs = Date.parse('2026-12-11T20:05:00.000Z');
 
+  // Identical fundamentals; only the unit price differs. Default config must not discriminate on price.
   const overDollar = makeCandidate({ priceUsd: 1.45, secondaryPriceUsd: 1.46 });
-  const blockedRes = evaluateHardGates(overDollar, DEFAULT_SCAN_CONFIG, nowMs);
-  assert.equal(blockedRes.status, 'DISQUALIFIED');
-  assert.ok(blockedRes.disqualificationReasons.some((r) => r.startsWith('PRICE_CEILING:')));
-
   const subDollar = makeCandidate({ priceUsd: 0.42, secondaryPriceUsd: 0.425 });
-  const passRes = evaluateHardGates(subDollar, DEFAULT_SCAN_CONFIG, nowMs);
-  assert.equal(passRes.status, 'QUALIFIED');
+  assert.equal(DEFAULT_SCAN_CONFIG.enforceUnitPriceCeiling, false);
+  assert.equal(evaluateHardGates(overDollar, DEFAULT_SCAN_CONFIG, nowMs).status, 'QUALIFIED');
+  assert.equal(evaluateHardGates(subDollar, DEFAULT_SCAN_CONFIG, nowMs).status, 'QUALIFIED');
 
-  const customCeilingConfig = { ...DEFAULT_SCAN_CONFIG, maxPriceUsd: 2.0 };
-  const customPassRes = evaluateHardGates(overDollar, customCeilingConfig, nowMs);
-  assert.equal(customPassRes.status, 'QUALIFIED');
+  // Non-positive prices remain a hard failure regardless of the flag.
+  const zeroPrice = makeCandidate({ priceUsd: 0, secondaryPriceUsd: null });
+  const zeroRes = evaluateHardGates(zeroPrice, DEFAULT_SCAN_CONFIG, nowMs);
+  assert.ok(zeroRes.disqualificationReasons.some((r) => r.startsWith('INVALID_PRICE:')));
+});
+
+test('legacy unit-price ceiling still works when explicitly enabled', () => {
+  const nowMs = Date.parse('2026-12-11T20:05:00.000Z');
+  const legacy = { ...DEFAULT_SCAN_CONFIG, enforceUnitPriceCeiling: true };
+  const overDollar = makeCandidate({ priceUsd: 1.45, secondaryPriceUsd: 1.46 });
+  const blocked = evaluateHardGates(overDollar, legacy, nowMs);
+  assert.equal(blocked.status, 'DISQUALIFIED');
+  assert.ok(blocked.disqualificationReasons.some((r) => r.startsWith('PRICE_CEILING:')));
+  const subDollar = makeCandidate({ priceUsd: 0.42, secondaryPriceUsd: 0.425 });
+  assert.equal(evaluateHardGates(subDollar, legacy, nowMs).status, 'QUALIFIED');
 });
 
 test('normalizeTaxToPercent converts GoPlus decimals accurately and tax gate enforces <= 5%', () => {

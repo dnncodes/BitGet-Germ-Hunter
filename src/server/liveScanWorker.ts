@@ -391,7 +391,8 @@ async function hydrateCandidates(
     const mcapUsd = Number(pair?.marketCap || pair?.fdv || 0);
     if (!goplusId || !rawAddr) continue;
     // Only spend GoPlus API quota on contracts that can plausibly pass price/liquidity/mcap bounds
-    if (!Number.isFinite(priceUsd) || priceUsd <= 0 || priceUsd > config.maxPriceUsd * 1.25) continue;
+    if (!Number.isFinite(priceUsd) || priceUsd <= 0) continue;
+    if (config.enforceUnitPriceCeiling && priceUsd > config.maxPriceUsd * 1.25) continue;
     if (liqUsd < config.minLiquidityUsd * 0.5) continue;
     if (mcapUsd > config.maxMarketCapUsd * 1.5) continue;
 
@@ -559,7 +560,7 @@ async function hydrateCandidates(
     .filter(
       (c) =>
         c.priceUsd > 0 &&
-        c.priceUsd <= config.maxPriceUsd * 1.25 &&
+        (!config.enforceUnitPriceCeiling || c.priceUsd <= config.maxPriceUsd * 1.25) &&
         c.liquidityUsd >= config.minLiquidityUsd * 0.6
     )
     .sort((a, b) => b.liquidityUsd - a.liquidityUsd)

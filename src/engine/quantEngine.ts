@@ -581,7 +581,7 @@ export function evaluateHardGates(
   }
   if (!Number.isFinite(candidate.priceUsd) || candidate.priceUsd <= 0) {
     disqualificationReasons.push('INVALID_PRICE: Missing or non-positive live USD spot price');
-  } else if (candidate.priceUsd > config.maxPriceUsd) {
+  } else if (config.enforceUnitPriceCeiling && candidate.priceUsd > config.maxPriceUsd) {
     disqualificationReasons.push(
       `PRICE_CEILING: Price ${formatPriceUsd(candidate.priceUsd)} exceeds $${config.maxPriceUsd.toFixed(2)} sniper ceiling`
     );
@@ -792,6 +792,17 @@ export function evaluateHardGates(
     status = 'WATCH';
     disqualificationReasons.push(
       `ANTI_FLOOD_WATCH: Routed to WATCH due to short-term extension (${antiFloodFlags.length} warnings)`
+    );
+  }
+
+  // Audit H-7: a candidate with too few verified provenance fields cannot be QUALIFIED.
+  const verifiedProvenanceCount = Object.values(candidate.provenance || {}).filter(
+    (p) => Boolean(p && p.verified)
+  ).length;
+  if (status === 'QUALIFIED' && verifiedProvenanceCount < 3) {
+    status = 'WATCH';
+    disqualificationReasons.push(
+      `DATA_INCOMPLETE: ${verifiedProvenanceCount} verified provenance field(s); at least 3 required to qualify`
     );
   }
 

@@ -3345,7 +3345,11 @@ app.post("/api/bitget/cancel-order", createRateLimiter(30, 60000), async (req, r
 });
 
 // Telegram Bot Server-Side Diagnostic Endpoint (Zero Arbitrary URL SSRF, Zero Random Latency)
-app.post("/api/telegram-webhook-ping", createRateLimiter(20, 60000), async (_req, res) => {
+app.post("/api/telegram-webhook-ping", createRateLimiter(20, 60000), async (req, res) => {
+  const verifiedUser = await authenticateExpressRequest(req);
+  if (!verifiedUser) {
+    return res.status(401).json({ success: false, error: "Authentication required." });
+  }
   const startTime = Date.now();
   const botToken = String(process.env.TELEGRAM_BOT_TOKEN || "").trim();
   const chatIdConfigured = Boolean(String(process.env.TELEGRAM_CHAT_ID || "").trim());
@@ -4079,7 +4083,11 @@ const serverReviewQueue: Array<{
   updated_at: string;
 }> = [];
 
-app.get("/api/review-queue", (_req, res) => {
+app.get("/api/review-queue", async (req, res) => {
+  const verifiedUser = await authenticateExpressRequest(req);
+  if (!verifiedUser) {
+    return res.status(401).json({ success: false, error: "Authentication required." });
+  }
   return res.json({ success: true, count: serverReviewQueue.length, queue: serverReviewQueue });
 });
 

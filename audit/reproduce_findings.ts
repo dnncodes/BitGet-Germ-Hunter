@@ -8,8 +8,8 @@
  *
  * Run:  npx tsx audit/reproduce_findings.ts
  */
-import { computeARRS, arrsRating } from '../src/scoring/arrs';
-import { computeQuantMetrics } from '../src/types/schemas';
+import { computeARRS, arrsRating } from './baseline/arrs';
+import { computeQuantMetrics } from './baseline/schemas';
 import { evaluateHardGates, evaluateAndScoreUniverse } from '../src/engine/quantEngine';
 import { DEFAULT_SCAN_CONFIG, RawTokenCandidate } from '../src/engine/scanTypes';
 

@@ -49,7 +49,8 @@ export interface MacroRegimeSnapshot {
 
 export interface ScanConfig {
   ttlMinutes: number;
-  maxPriceUsd: number; // Default $1.00 sub-$1 asymmetric altcoin sniper ceiling
+  maxPriceUsd: number; // Legacy unit-price ceiling. Only applied when enforceUnitPriceCeiling is true.
+  enforceUnitPriceCeiling: boolean; // Default false: unit price is not a selection criterion (audit C-1).
   minLiquidityUsd: number; // Default $250,000
   minMarketCapUsd: number; // Default $2,000,000
   maxMarketCapUsd: number; // Default $150,000,000
@@ -77,6 +78,7 @@ export interface ScanConfig {
 export const DEFAULT_SCAN_CONFIG: ScanConfig = {
   ttlMinutes: 15,
   maxPriceUsd: 1.0,
+  enforceUnitPriceCeiling: false,
   minLiquidityUsd: 250_000,
   minMarketCapUsd: 2_000_000,
   maxMarketCapUsd: 150_000_000,

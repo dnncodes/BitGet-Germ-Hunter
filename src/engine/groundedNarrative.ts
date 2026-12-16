@@ -88,7 +88,9 @@ export function buildCleanTelegramSniperRecord(
 
   const ceilingStr = `$${config.maxPriceUsd.toFixed(2)}`;
   const priceGatePass = snapshot.priceUsd > 0 && snapshot.priceUsd <= config.maxPriceUsd;
-  const priceGateLabel = priceGatePass ? 'PASS' : 'FAIL';
+  const priceGateLabel = !config.enforceUnitPriceCeiling
+    ? 'INFO (not a selection criterion)'
+    : priceGatePass ? 'PASS' : 'FAIL';
 
   const vol = snapshot.quantBreakdown.volatility;
   const volLabel = vol
