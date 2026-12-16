@@ -70,10 +70,12 @@ export function applyVerifications(chain: ChainEntry): ChainEntry {
  * Discovery or balance visibility alone never enables trading.
  */
 export function canOfferBuy(chain: ChainEntry): boolean {
+  // Derive from sourced verification records only; a raw `capabilities` value is not evidence.
+  const caps = applyVerifications(chain).capabilities;
   return (
-    chain.capabilities.SWAP_QUOTE === 'VERIFIED' &&
-    chain.capabilities.TRANSACTION_SIGNING === 'VERIFIED' &&
-    chain.capabilities.TRANSACTION_BROADCAST === 'VERIFIED'
+    caps.SWAP_QUOTE === 'VERIFIED' &&
+    caps.TRANSACTION_SIGNING === 'VERIFIED' &&
+    caps.TRANSACTION_BROADCAST === 'VERIFIED'
   );
 }
 

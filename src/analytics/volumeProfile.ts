@@ -91,7 +91,8 @@ export function buildVolumeProfile(bars: Bar[], binCount = 60, valueAreaShare = 
   const median = sorted[Math.floor(sorted.length / 2)];
   const highVolumeNodes: number[] = [];
   const lowVolumeNodes: number[] = [];
-  for (let i = 0; i < binCount; i++) {
+  // With a zero median (sparse profile) the ratio tests are meaningless: report no nodes.
+  for (let i = 0; i < (median > 0 ? binCount : 0); i++) {
     const v = volumes[i];
     const left = i > 0 ? volumes[i - 1] : Number.NEGATIVE_INFINITY;
     const right = i < binCount - 1 ? volumes[i + 1] : Number.NEGATIVE_INFINITY;

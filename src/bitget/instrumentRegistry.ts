@@ -81,7 +81,6 @@ export interface RegistryDiff {
   listed: string[];
   delisted: string[];
   statusChanged: { symbol: string; from: InstrumentStatus; to: InstrumentStatus }[];
-  rejected: string[];
 }
 
 /** Parses a full catalogue payload. Invalid rows are reported, never silently dropped. */
@@ -114,5 +113,5 @@ export function diffRegistry(
       statusChanged.push({ symbol: sym, from: prev.status, to: inst.status });
     }
   }
-  return { listed, delisted, statusChanged, rejected: [] };
+  return { listed, delisted, statusChanged };
 }

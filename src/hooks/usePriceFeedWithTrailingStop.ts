@@ -23,6 +23,8 @@ export function usePriceFeedWithTrailingStop(
   useEffect(() => {
     // Price is read from the server's public ticker route. The browser never
     // holds or uses the Bitget API secret (audit H-1).
+    // Clear any previous symbol's price so a new position never reads a stale quote.
+    setCurrentPrice(null);
     if (!symbol) return;
 
     let cancelled = false;

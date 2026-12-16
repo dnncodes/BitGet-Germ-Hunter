@@ -134,7 +134,7 @@ export function macd(closes: number[], fast = 12, slow = 26, signalPeriod = 9): 
 export function adx(highs: number[], lows: number[], closes: number[], period = 14): Series {
   const n = highs.length;
   const out: Series = new Array(n).fill(null);
-  if (n <= 2 * period) return out;
+  if (n < 2 * period) return out;
   const tr = trueRange(highs, lows, closes);
   const plusDm: number[] = new Array(n).fill(0);
   const minusDm: number[] = new Array(n).fill(0);

@@ -56,9 +56,11 @@ export class RateLimiter {
     this.last = now;
   }
   tryTake(now: number): boolean {
-    const refill = ((now - this.last) / 60_000) * this.perMinute;
+    // A backwards clock must never remove tokens: refill only for forward time.
+    const elapsed = Math.max(0, now - this.last);
+    const refill = (elapsed / 60_000) * this.perMinute;
     this.tokens = Math.min(this.perMinute, this.tokens + refill);
-    this.last = now;
+    this.last = Math.max(this.last, now);
     if (this.tokens >= 1) {
       this.tokens -= 1;
       return true;

@@ -41,12 +41,17 @@ export function nextStage(records: StageRecord[]): Stage | null {
 
 /** A score may only be generated after the security stage has completed with evidence. */
 export function canGenerateScore(records: StageRecord[]): { ok: boolean; reason: string } {
-  const sec = records.find((r) => r.stage === SECURITY_STAGE);
-  if (!sec) return { ok: false, reason: 'security screening not completed' };
-  const idx = records.findIndex((r) => r.stage === 'DISCOVERY_SCORE_GENERATED');
-  if (idx >= 0 && records.findIndex((r) => r.stage === SECURITY_STAGE) > idx) {
-    return { ok: false, reason: 'score generated before security screening' };
+  const secIdx = STAGES.indexOf(SECURITY_STAGE);
+  // Every stage up to and including security must be recorded, in order, with evidence.
+  for (let i = 0; i <= secIdx; i++) {
+    const rec = records[i];
+    if (!rec || rec.stage !== STAGES[i]) {
+      return { ok: false, reason: `stage ${STAGES[i]} not completed in order` };
+    }
+    if (!rec.evidenceSource) return { ok: false, reason: `stage ${STAGES[i]} has no evidence source` };
   }
-  if (!sec.evidenceSource) return { ok: false, reason: 'security stage has no evidence source' };
+  if (records.some((r) => r.stage === 'DISCOVERY_SCORE_GENERATED')) {
+    return { ok: false, reason: 'score already generated for this record set' };
+  }
   return { ok: true, reason: 'ok' };
 }

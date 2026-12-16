@@ -232,7 +232,7 @@ export const ArrsExplainabilityModal: React.FC<ArrsExplainabilityModalProps> = (
 
               <div className="p-3 bg-black border border-[#222]">
                 <span className="text-[10px] text-gray-500 block">HDI TOP-10</span>
-                <span className="text-sm font-bold text-white">{quant.top10HolderPct}%</span>
+                <span className="text-sm font-bold text-white">{quant.top10HolderPct === null ? 'N/A' : quant.top10HolderPct + '%'}</span>
                 <span className="text-[9px] text-[#00FF41] block">CEIL ≤40%</span>
               </div>
             </div>

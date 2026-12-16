@@ -24,6 +24,8 @@ export interface Position {
   warnings: string[];
 }
 
+const EPS = 1e-9;
+
 export function computePosition(entries: LedgerEntry[]): Position {
   const warnings: string[] = [];
   const seenTransfers = new Set<string>();
@@ -61,11 +63,19 @@ export function computePosition(entries: LedgerEntry[]): Position {
         warnings.push(`sell with no position at ${e.timestamp}`);
         continue;
       }
+      if (e.quantity > qty + EPS) {
+        warnings.push(`oversell of ${e.quantity - qty} truncated to held quantity at ${e.timestamp}`);
+      }
       const sellQty = Math.min(e.quantity, qty);
       const avg = cost / qty;
       realized += sellQty * (e.priceUsd - avg) - fee;
       cost -= avg * sellQty;
       qty -= sellQty;
+      // Snap float residue after a full exit so the position is exactly flat.
+      if (Math.abs(qty) < EPS) {
+        qty = 0;
+        cost = 0;
+      }
       byVenue[e.venue] = (byVenue[e.venue] ?? 0) - sellQty;
     }
   }
