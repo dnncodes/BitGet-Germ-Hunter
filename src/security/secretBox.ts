@@ -25,9 +25,14 @@ export function loadMasterKey(envValue: string | undefined): Buffer {
   return key;
 }
 
-export function seal(plaintext: string, key: Buffer): SealedSecret {
+/**
+ * `aad` is optional additional authenticated data (for example a user id). It is not stored, and
+ * the same value must be supplied to `open`, so a record cannot be moved to another context.
+ */
+export function seal(plaintext: string, key: Buffer, aad?: string): SealedSecret {
   const iv = crypto.randomBytes(IV_BYTES);
   const cipher = crypto.createCipheriv(ALGORITHM, key, iv, { authTagLength: TAG_BYTES });
+  if (aad !== undefined) cipher.setAAD(Buffer.from(aad, 'utf8'));
   const ct = Buffer.concat([cipher.update(plaintext, 'utf8'), cipher.final()]);
   return {
     v: VERSION,
@@ -38,12 +43,13 @@ export function seal(plaintext: string, key: Buffer): SealedSecret {
 }
 
 /** Throws if the ciphertext, tag or IV was altered, or the key is wrong. */
-export function open(sealed: SealedSecret, key: Buffer): string {
+export function open(sealed: SealedSecret, key: Buffer, aad?: string): string {
   if (sealed.v !== VERSION) throw new Error('unsupported secret format');
   const iv = Buffer.from(sealed.iv, 'base64');
   const tag = Buffer.from(sealed.tag, 'base64');
   if (iv.length !== IV_BYTES || tag.length !== TAG_BYTES) throw new Error('malformed secret');
   const decipher = crypto.createDecipheriv(ALGORITHM, key, iv, { authTagLength: TAG_BYTES });
+  if (aad !== undefined) decipher.setAAD(Buffer.from(aad, 'utf8'));
   decipher.setAuthTag(tag);
   const pt = Buffer.concat([decipher.update(Buffer.from(sealed.ct, 'base64')), decipher.final()]);
   return pt.toString('utf8');
