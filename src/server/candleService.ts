@@ -50,6 +50,7 @@ const EVM_ADDRESS = /^0x[a-fA-F0-9]{40}$/;
 const SOLANA_ADDRESS = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/;
 const ALLOWED_BITGET_GRANULARITY = new Set(['1h', '4h', '1Dutc']);
 const ALLOWED_LIMIT_MAX = 500;
+const DEFAULT_LIMIT = 200;
 
 function sortDedupe(bars: CandleBar[]): CandleBar[] {
   const byTime = new Map<number, CandleBar>();
@@ -80,6 +81,12 @@ async function getJson(url: string): Promise<unknown> {
 }
 
 /** Bitget rows: [ts, open, high, low, close, baseVol, quoteVol, ...] as strings, newest first. */
+/** Clamps a caller-supplied limit. Non-numeric input falls back to the default, never to NaN. */
+function clampLimit(limit: number): number {
+  const n = Number.isFinite(limit) ? Math.trunc(limit) : DEFAULT_LIMIT;
+  return Math.min(Math.max(n, 1), ALLOWED_LIMIT_MAX);
+}
+
 export async function fetchBitgetCandles(
   symbol: string,
   granularity: string,
@@ -87,7 +94,7 @@ export async function fetchBitgetCandles(
 ): Promise<CandleResult | CandleError> {
   if (!BITGET_SYMBOL.test(symbol)) return { ok: false, reason: 'INVALID_SYMBOL' };
   if (!ALLOWED_BITGET_GRANULARITY.has(granularity)) return { ok: false, reason: 'INVALID_GRANULARITY' };
-  const lim = Math.min(Math.max(Math.trunc(limit), 1), ALLOWED_LIMIT_MAX);
+  const lim = clampLimit(limit);
   const url = `${BITGET_HOST}/api/v2/spot/market/candles?symbol=${encodeURIComponent(symbol)}&granularity=${encodeURIComponent(granularity)}&limit=${lim}`;
   try {
     const json = (await getJson(url)) as { code?: string; data?: unknown };
@@ -113,7 +120,7 @@ export async function fetchPoolCandles(
   if (!network) return { ok: false, reason: 'CHAIN_NOT_ALLOWED' };
   const addressOk = chain === 'solana' ? SOLANA_ADDRESS.test(poolAddress) : EVM_ADDRESS.test(poolAddress);
   if (!addressOk) return { ok: false, reason: 'INVALID_POOL_ADDRESS' };
-  const lim = Math.min(Math.max(Math.trunc(limit), 1), ALLOWED_LIMIT_MAX);
+  const lim = clampLimit(limit);
   const url = `${GECKO_HOST}/api/v2/networks/${encodeURIComponent(network)}/pools/${encodeURIComponent(poolAddress)}/ohlcv/hour?aggregate=1&limit=${lim}`;
   try {
     const json = (await getJson(url)) as { data?: { attributes?: { ohlcv_list?: unknown[][] } } };

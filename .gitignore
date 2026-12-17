@@ -7,3 +7,6 @@ coverage/
 *.log
 .env*
 !.env.example
+
+# Local-only 2FA test store (never commit)
+.local-data/

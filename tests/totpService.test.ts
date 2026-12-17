@@ -22,6 +22,12 @@ function memStore(): TwoFactorStore & { rows: Map<string, TotpRecord | null> } {
     async putTotp(uid, record) {
       rows.set(uid, record);
     },
+    async compareAndSetTotp(uid, expected, next) {
+      const current = rows.get(uid) ?? null;
+      if (JSON.stringify(current) !== JSON.stringify(expected)) return false;
+      rows.set(uid, next);
+      return true;
+    },
   };
 }
 
@@ -91,11 +97,35 @@ test('an enrolled user cannot restart enrolment, and disabling removes the facto
   if (!started.ok) assert.fail('enrolment should start');
   await confirmTotpEnrolment(d, 'u4', totpAt(started.secretBase32, t));
   assert.deepEqual(await startTotpEnrolment(d, 'u4', 'x@example.test'), { ok: false, reason: 'ALREADY_ENABLED' });
-  await disableTotp(d, 'u4');
-  assert.deepEqual(await verifyTotpAtLogin(d, 'u4', totpAt(started.secretBase32, t)), {
+
+  // Disabling without a valid code must fail and leave 2FA on.
+  assert.deepEqual(await disableTotp(d, 'u4', '000000'), { ok: false, reason: 'INVALID_CODE' });
+  assert.equal(d.store.rows.get('u4')?.status, 'ENABLED');
+
+  // A current code removes the factor.
+  const later = t + 60_000;
+  const laterDeps = { ...d, now: () => later };
+  assert.deepEqual(await disableTotp(laterDeps, 'u4', totpAt(started.secretBase32, later)), { ok: true });
+  assert.deepEqual(await verifyTotpAtLogin(laterDeps, 'u4', totpAt(started.secretBase32, later)), {
     ok: false,
     reason: 'NOT_ENROLLED',
   });
+});
+
+test('two concurrent logins with the same valid code: exactly one succeeds', async () => {
+  const t0 = 1_700_000_000_000;
+  const d = deps(t0);
+  const started = await startTotpEnrolment(d, 'u5', 'x@example.test');
+  if (!started.ok) assert.fail('enrolment should start');
+  await confirmTotpEnrolment(d, 'u5', totpAt(started.secretBase32, t0));
+  const later = t0 + 60_000;
+  const laterDeps = { ...d, now: () => later };
+  const code = totpAt(started.secretBase32, later);
+  const results = await Promise.all([
+    verifyTotpAtLogin(laterDeps, 'u5', code),
+    verifyTotpAtLogin(laterDeps, 'u5', code),
+  ]);
+  assert.equal(results.filter((r) => r.ok).length, 1);
 });
 
 test('secrets are per user: one user cannot satisfy another user’s second factor', async () => {

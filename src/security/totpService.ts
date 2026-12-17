@@ -18,6 +18,12 @@ export interface TotpRecord {
 export interface TwoFactorStore {
   getTotp(uid: string): Promise<TotpRecord | null>;
   putTotp(uid: string, record: TotpRecord | null): Promise<void>;
+  /**
+   * Atomic compare-and-set. Writes `next` only if the stored record still equals `expected`
+   * exactly. Returns false when another request changed it first. Replay protection and enrolment
+   * depend on this: a plain read-check-write would let two concurrent requests both succeed.
+   */
+  compareAndSetTotp(uid: string, expected: TotpRecord, next: TotpRecord | null): Promise<boolean>;
 }
 
 export interface TotpServiceDeps {
@@ -61,8 +67,12 @@ export async function confirmTotpEnrolment(
   if (!record || record.status !== 'PENDING') return { ok: false, reason: 'NO_PENDING_ENROLMENT' };
   const check = verifyTotp(decryptSecret(record, deps.masterKey), code, deps.now());
   if (!check.ok) return { ok: false, reason: 'INVALID_CODE' };
-  await deps.store.putTotp(uid, { ...record, status: 'ENABLED', lastCounter: check.counter });
-  return { ok: true };
+  const swapped = await deps.store.compareAndSetTotp(uid, record, {
+    ...record,
+    status: 'ENABLED',
+    lastCounter: check.counter,
+  });
+  return swapped ? { ok: true } : { ok: false, reason: 'CONCURRENT_UPDATE' };
 }
 
 /** Second factor at sign-in. Rejects unenrolled users, wrong codes, and replayed codes. */
@@ -76,10 +86,25 @@ export async function verifyTotpAtLogin(
   const check = verifyTotp(decryptSecret(record, deps.masterKey), code, deps.now());
   if (!check.ok) return { ok: false, reason: 'INVALID_CODE' };
   if (isReplay(record.lastCounter, check.counter)) return { ok: false, reason: 'CODE_ALREADY_USED' };
-  await deps.store.putTotp(uid, { ...record, lastCounter: check.counter });
-  return { ok: true };
+  // Atomic: if a concurrent request already accepted this step, the swap fails and the code is refused.
+  const swapped = await deps.store.compareAndSetTotp(uid, record, { ...record, lastCounter: check.counter });
+  return swapped ? { ok: true } : { ok: false, reason: 'CODE_ALREADY_USED' };
 }
 
-export async function disableTotp(deps: TotpServiceDeps, uid: string): Promise<void> {
-  await deps.store.putTotp(uid, null);
+/**
+ * Turns 2FA off. Requires a current valid code, so a signed-in session alone cannot remove the
+ * second factor. The code is checked and consumed atomically, like a login.
+ */
+export async function disableTotp(
+  deps: TotpServiceDeps,
+  uid: string,
+  code: string,
+): Promise<{ ok: true } | { ok: false; reason: string }> {
+  const record = await deps.store.getTotp(uid);
+  if (!record || record.status !== 'ENABLED') return { ok: false, reason: 'NOT_ENROLLED' };
+  const check = verifyTotp(decryptSecret(record, deps.masterKey), code, deps.now());
+  if (!check.ok) return { ok: false, reason: 'INVALID_CODE' };
+  if (isReplay(record.lastCounter, check.counter)) return { ok: false, reason: 'CODE_ALREADY_USED' };
+  const removed = await deps.store.compareAndSetTotp(uid, record, null);
+  return removed ? { ok: true } : { ok: false, reason: 'CONCURRENT_UPDATE' };
 }
