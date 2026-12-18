@@ -27,6 +27,8 @@ import {
 } from "./src/server/goPlusService";
 import { authenticateExpressRequest, VerifiedFirebaseUser } from "./src/server/firebaseAuthGuard";
 import { fetchBitgetCandles, fetchPoolCandles } from "./src/server/candleService";
+import { registerTwoFactorRoutes } from "./src/server/twoFactorRoutes";
+import { createTwoFactorServiceProvider } from "./src/server/twoFactorService";
 import {
   claimClientOidIdempotency,
   evaluateUserExecutionGate,
@@ -4187,6 +4189,17 @@ const FinnhubEquitiesQuerySchema = z.object({
 });
 
 // Server-side Finnhub Macro Regime & AI Equities Proxy (API key strictly in process.env)
+// Authenticator-app second factor. Requires a verified Firebase user; fails closed (503) without
+// SECRET_BOX_KEY and DATABASE_URL.
+registerTwoFactorRoutes(app, {
+  authenticate: async (req) => {
+    const user = await authenticateExpressRequest(req);
+    return user ? { uid: user.uid, email: user.email } : null;
+  },
+  getService: createTwoFactorServiceProvider(),
+  limiter: createRateLimiter(20, 60_000),
+});
+
 app.get("/api/finnhub/macro", createRateLimiter(30, 60_000), async (_req, res) => {
   try {
     const latest = getLatestScanState();
