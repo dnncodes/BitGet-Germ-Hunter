@@ -29,6 +29,8 @@ import { authenticateExpressRequest, VerifiedFirebaseUser } from "./src/server/f
 import { fetchBitgetCandles, fetchPoolCandles } from "./src/server/candleService";
 import { registerTwoFactorRoutes } from "./src/server/twoFactorRoutes";
 import { createTwoFactorServiceProvider } from "./src/server/twoFactorService";
+import { StepUpGrants } from "./src/security/tradingSecondFactor";
+import { checkTradingSecondFactor } from "./src/security/tradingSecondFactor";
 import {
   claimClientOidIdempotency,
   evaluateUserExecutionGate,
@@ -3033,6 +3035,15 @@ app.post("/api/bitget/order", createRateLimiter(30, 60000), async (req, res) => 
       error: "AUTH_REQUIRED: Sign in with Firebase to execute Bitget orders under per-user Kill Switch & drawdown protection.",
     });
   }
+  // 0b. SECOND FACTOR: authenticator app must be enrolled and recently verified (fail-closed).
+  const secondFactor = await checkTradingSecondFactor(twoFactorService, twoFactorGrants, verifiedUser.uid);
+  if (secondFactor.ok === false) {
+    return res.status(secondFactor.status).json({
+      success: false,
+      code: secondFactor.reason,
+      error: "Live trading needs a current authenticator-app code. Enrol the app, then verify a code to start a 15-minute trading window.",
+    });
+  }
 
   const {
     symbol,
@@ -4191,13 +4202,16 @@ const FinnhubEquitiesQuerySchema = z.object({
 // Server-side Finnhub Macro Regime & AI Equities Proxy (API key strictly in process.env)
 // Authenticator-app second factor. Requires a verified Firebase user; fails closed (503) without
 // SECRET_BOX_KEY and DATABASE_URL.
+const twoFactorService = createTwoFactorServiceProvider();
+const twoFactorGrants = new StepUpGrants();
 registerTwoFactorRoutes(app, {
   authenticate: async (req) => {
     const user = await authenticateExpressRequest(req);
     return user ? { uid: user.uid, email: user.email } : null;
   },
-  getService: createTwoFactorServiceProvider(),
+  getService: twoFactorService,
   limiter: createRateLimiter(20, 60_000),
+  grants: twoFactorGrants,
 });
 
 app.get("/api/finnhub/macro", createRateLimiter(30, 60_000), async (_req, res) => {

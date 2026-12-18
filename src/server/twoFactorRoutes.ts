@@ -8,6 +8,7 @@
 import type express from 'express';
 import type { TotpServiceDeps } from '../security/totpService';
 import { startTotpEnrolment, confirmTotpEnrolment, verifyTotpAtLogin, disableTotp } from '../security/totpService';
+import type { StepUpGrants } from '../security/tradingSecondFactor';
 
 export interface TwoFactorAuthUser {
   uid: string;
@@ -19,6 +20,8 @@ export interface TwoFactorRouteDeps {
   /** Returns null when 2FA is not configured (no master key or no database). */
   getService: () => Promise<TotpServiceDeps | null>;
   limiter: express.RequestHandler;
+  /** Issued when a code is confirmed or verified; trading checks it. */
+  grants: StepUpGrants;
 }
 
 const CODE_PATTERN = /^\d{6}$/;
@@ -95,6 +98,7 @@ export function registerTwoFactorRoutes(app: express.Express, deps: TwoFactorRou
       if (!code) return res.status(400).json({ ok: false, reason: 'INVALID_FORMAT' });
       const result = await confirmTotpEnrolment(svc, user.uid, code);
       if (result.ok === false) return sendReason(res, result.reason);
+      deps.grants.grant(user.uid);
       res.json({ ok: true, enabled: true });
     }),
   );
@@ -108,6 +112,7 @@ export function registerTwoFactorRoutes(app: express.Express, deps: TwoFactorRou
       if (!code) return res.status(400).json({ ok: false, reason: 'INVALID_FORMAT' });
       const result = await verifyTotpAtLogin(svc, user.uid, code);
       if (result.ok === false) return sendReason(res, result.reason);
+      deps.grants.grant(user.uid);
       res.json({ ok: true });
     }),
   );
@@ -120,6 +125,7 @@ export function registerTwoFactorRoutes(app: express.Express, deps: TwoFactorRou
       if (!code) return res.status(400).json({ ok: false, reason: 'INVALID_FORMAT' });
       const result = await disableTotp(svc, user.uid, code);
       if (result.ok === false) return sendReason(res, result.reason);
+      deps.grants.revoke(user.uid);
       res.json({ ok: true, enabled: false });
     }),
   );

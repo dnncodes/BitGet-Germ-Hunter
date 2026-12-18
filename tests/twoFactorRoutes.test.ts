@@ -4,6 +4,7 @@ import crypto from 'node:crypto';
 import express from 'express';
 import type { AddressInfo } from 'node:net';
 import { registerTwoFactorRoutes, type TwoFactorAuthUser } from '../src/server/twoFactorRoutes';
+import { StepUpGrants } from '../src/security/tradingSecondFactor';
 import { totpAt } from '../src/security/totp';
 import type { TotpRecord, TotpServiceDeps, TwoFactorStore } from '../src/security/totpService';
 
@@ -44,11 +45,13 @@ async function startHarness(opts: {
   const store = memoryStore();
   const masterKey = crypto.randomBytes(32);
   const user = opts.user === undefined ? { uid: 'alice', email: 'alice@example.com' } : opts.user;
+  const nowGrants = new StepUpGrants(() => nowRef.value);
   const svc: TotpServiceDeps = { store, masterKey, issuer: 'GERM Hunter', now: () => nowRef.value };
   registerTwoFactorRoutes(app, {
     authenticate: async () => user,
     getService: async () => (opts.configured === false ? null : svc),
     limiter: (_req, _res, next) => next(),
+    grants: nowGrants,
   });
   const server = app.listen(0, '127.0.0.1');
   await new Promise<void>((resolve) => server.once('listening', () => resolve()));

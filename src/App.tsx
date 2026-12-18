@@ -52,6 +52,7 @@ import { copyToClipboardSafe } from './utils/clipboard';
 import { get_uniswap_swap_url } from './utils/blockchain';
 import { ScanProgressNotification, ScanStageId } from './components/ScanProgressNotification';
 import { PriceFilterPanel } from './components/PriceFilterPanel';
+import { TwoFactorPanel } from './components/TwoFactorPanel';
 import { SignalHistoryPanel } from './components/SignalHistoryPanel';
 import type { SignalRecord, Candle } from './audit/signalLedger';
 import { recordSnapshots, loadSignals } from './audit/signalRecorder';
@@ -541,6 +542,7 @@ export default function App() {
           </div>
         )}
 
+        <TwoFactorPanel />
         <PriceFilterPanel />
         <SignalHistoryPanel signals={signalRecords} candlesBySignalId={candlesById} />
 
