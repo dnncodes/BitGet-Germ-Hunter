@@ -7,7 +7,7 @@ import {
   validateCredentials,
   sealCredentials,
   BitgetKeyStore,
-} from '../security/bitgetKeyVault';
+} from '../security/bitgetKeyRecords';
 import type { TradingSecondFactorResult } from '../security/tradingSecondFactor';
 
 export interface BitgetKeyRouteDeps {

@@ -2,7 +2,7 @@
  * Postgres-backed Bitget key store. One row per user; the record column holds only the sealed
  * credentials and the masked key, never plain text.
  */
-import type { BitgetKeyRecord, BitgetKeyStore } from './bitgetKeyVault';
+import type { BitgetKeyRecord, BitgetKeyStore } from './bitgetKeyRecords';
 
 export const BITGET_KEY_TABLE_SQL = `CREATE TABLE IF NOT EXISTS bitget_keys (
   uid TEXT PRIMARY KEY,

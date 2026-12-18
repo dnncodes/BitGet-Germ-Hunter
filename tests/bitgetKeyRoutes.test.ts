@@ -4,7 +4,7 @@ import crypto from 'node:crypto';
 import express from 'express';
 import type { AddressInfo } from 'node:net';
 import { registerBitgetKeyRoutes } from '../src/server/bitgetKeyRoutes';
-import type { BitgetKeyRecord, BitgetKeyStore } from '../src/security/bitgetKeyVault';
+import type { BitgetKeyRecord, BitgetKeyStore } from '../src/security/bitgetKeyRecords';
 import type { TradingSecondFactorResult } from '../src/security/tradingSecondFactor';
 
 function memStore(): BitgetKeyStore {

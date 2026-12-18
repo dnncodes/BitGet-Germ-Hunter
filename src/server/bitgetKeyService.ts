@@ -5,7 +5,7 @@
 import { Pool } from 'pg';
 import { loadMasterKey } from '../security/secretBox';
 import { createPgBitgetKeyStore, BITGET_KEY_TABLE_SQL } from '../security/pgBitgetKeyStore';
-import type { BitgetKeyStore } from '../security/bitgetKeyVault';
+import type { BitgetKeyStore } from '../security/bitgetKeyRecords';
 
 export function createBitgetKeyServiceProvider(env: NodeJS.ProcessEnv = process.env): () => Promise<{ store: BitgetKeyStore; masterKey: Buffer } | null> {
   let ready: Promise<{ store: BitgetKeyStore; masterKey: Buffer } | null> | null = null;

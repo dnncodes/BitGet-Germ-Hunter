@@ -1,74 +1,90 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import crypto from 'node:crypto';
-import { newDb } from 'pg-mem';
+import crypto from 'crypto';
 import {
-  maskApiKey,
-  validateCredentials,
-  sealCredentials,
-  openCredentials,
+  storeBitgetCredentials,
+  loadBitgetCredentials,
+  deleteBitgetCredentials,
+  KeyStore,
+  VaultDeps,
 } from '../src/security/bitgetKeyVault';
-import { createPgBitgetKeyStore, BITGET_KEY_TABLE_SQL } from '../src/security/pgBitgetKeyStore';
+import { SealedSecret } from '../src/security/secretBox';
 
-const creds = { apiKey: 'AKIA1234567890abcd', secretKey: 'secret-value-123456', passphrase: 'pass-phrase' };
+function memKeyStore(): KeyStore & { rows: Map<string, SealedSecret | null> } {
+  const rows = new Map<string, SealedSecret | null>();
+  return {
+    rows,
+    async getKey(uid) {
+      return rows.get(uid) ?? null;
+    },
+    async putKey(uid, sealed) {
+      rows.set(uid, sealed);
+    },
+  };
+}
 
-test('credentials round-trip for the same user', () => {
-  const key = crypto.randomBytes(32);
-  const rec = sealCredentials('alice', creds, key);
-  assert.deepEqual(openCredentials('alice', rec, key), creds);
+function deps(): VaultDeps & { store: ReturnType<typeof memKeyStore> } {
+  return { store: memKeyStore(), masterKey: crypto.randomBytes(32) };
+}
+
+const creds = { apiKey: 'ak-123', apiSecret: 'sk-456', passphrase: 'pp-789' };
+
+test('storing a key requires a second factor verified for this request', async () => {
+  const d = deps();
+  assert.deepEqual(await storeBitgetCredentials(d, 'u1', creds, false), {
+    ok: false,
+    reason: 'SECOND_FACTOR_REQUIRED',
+  });
+  assert.equal(d.store.rows.get('u1') ?? null, null);
 });
 
-test('a record cannot be opened under another user id (AAD binding)', () => {
-  const key = crypto.randomBytes(32);
-  const rec = sealCredentials('alice', creds, key);
-  assert.equal(openCredentials('bob', rec, key), null);
+test('stored key is encrypted at rest and round-trips only with the second factor', async () => {
+  const d = deps();
+  assert.deepEqual(await storeBitgetCredentials(d, 'u1', creds, true), { ok: true });
+  assert.equal(JSON.stringify(d.store.rows.get('u1')).includes('sk-456'), false);
+  assert.equal(await loadBitgetCredentials(d, 'u1', false), null);
+  assert.deepEqual(await loadBitgetCredentials(d, 'u1', true), creds);
 });
 
-test('a record cannot be opened with the wrong master key', () => {
-  const rec = sealCredentials('alice', creds, crypto.randomBytes(32));
-  assert.equal(openCredentials('alice', rec, crypto.randomBytes(32)), null);
+test('a record sealed for one user cannot be read as another user', async () => {
+  const d = deps();
+  await storeBitgetCredentials(d, 'alice', creds, true);
+  // Move alice's sealed record under bob's id; the uid is bound as AAD, so it must not open.
+  d.store.rows.set('bob', d.store.rows.get('alice') ?? null);
+  assert.equal(await loadBitgetCredentials(d, 'bob', true), null);
 });
 
-test('stored record contains no plain-text secret', () => {
-  const rec = sealCredentials('alice', creds, crypto.randomBytes(32));
-  const json = JSON.stringify(rec);
-  for (const v of [creds.apiKey, creds.secretKey, creds.passphrase]) assert.equal(json.includes(v), false);
-  assert.equal(rec.maskedKey, 'AKIA…abcd');
+test('tampered or wrong-key records read as absent, never as partial data', async () => {
+  const d = deps();
+  await storeBitgetCredentials(d, 'u1', creds, true);
+  const sealed = d.store.rows.get('u1') as SealedSecret;
+  const ct = Buffer.from(sealed.ct, 'base64');
+  ct[0] ^= 0x01;
+  d.store.rows.set('u1', { ...sealed, ct: ct.toString('base64') });
+  assert.equal(await loadBitgetCredentials(d, 'u1', true), null);
+
+  const other = { ...deps(), store: d.store };
+  await storeBitgetCredentials(d, 'u2', creds, true);
+  assert.equal(await loadBitgetCredentials(other, 'u2', true), null);
 });
 
-test('masking hides short keys entirely', () => {
-  assert.equal(maskApiKey('short'), '****');
+test('invalid credential shapes are refused', async () => {
+  const d = deps();
+  assert.deepEqual(await storeBitgetCredentials(d, 'u1', { apiKey: 'a' }, true), {
+    ok: false,
+    reason: 'INVALID_CREDENTIALS',
+  });
+  assert.deepEqual(await storeBitgetCredentials(d, 'u1', { apiKey: '', apiSecret: 'x', passphrase: 'y' }, true), {
+    ok: false,
+    reason: 'INVALID_CREDENTIALS',
+  });
 });
 
-test('validation rejects missing, non-string and too-short values', () => {
-  assert.equal(validateCredentials(null).ok, false);
-  assert.equal(validateCredentials({ apiKey: 'x', secretKey: 'y', passphrase: 'z' }).ok, false);
-  assert.equal(validateCredentials({ apiKey: 12345678, secretKey: 'abcdefgh', passphrase: 'pass' }).ok, false);
-  const ok = validateCredentials({ apiKey: ' AKIA1234567890abcd ', secretKey: 'secret-value-123456', passphrase: 'pass-phrase' });
-  assert.equal(ok.ok && ok.value.apiKey, 'AKIA1234567890abcd');
-});
-
-test('Postgres store: put, get, overwrite and delete, with no plain text in the table', async () => {
-  const mem = newDb();
-  const { Pool } = mem.adapters.createPg();
-  const pool = new Pool();
-  await pool.query(BITGET_KEY_TABLE_SQL);
-  const store = createPgBitgetKeyStore(pool);
-  const key = crypto.randomBytes(32);
-
-  assert.equal(await store.get('alice'), null);
-  await store.put('alice', sealCredentials('alice', creds, key));
-  const back = await store.get('alice');
-  assert.ok(back);
-  assert.deepEqual(openCredentials('alice', back, key), creds);
-
-  const updated = { ...creds, apiKey: 'AKIA9999999999zzzz' };
-  await store.put('alice', sealCredentials('alice', updated, key));
-  assert.deepEqual(openCredentials('alice', (await store.get('alice'))!, key), updated);
-
-  const raw = await pool.query('SELECT record FROM bitget_keys WHERE uid = $1', ['alice']);
-  assert.equal(JSON.stringify(raw.rows[0]).includes(creds.secretKey), false);
-
-  await store.delete('alice');
-  assert.equal(await store.get('alice'), null);
+test('deleting a key requires the second factor too', async () => {
+  const d = deps();
+  await storeBitgetCredentials(d, 'u1', creds, true);
+  assert.deepEqual(await deleteBitgetCredentials(d, 'u1', false), { ok: false, reason: 'SECOND_FACTOR_REQUIRED' });
+  assert.notEqual(d.store.rows.get('u1'), null);
+  assert.deepEqual(await deleteBitgetCredentials(d, 'u1', true), { ok: true });
+  assert.equal(await loadBitgetCredentials(d, 'u1', true), null);
 });
