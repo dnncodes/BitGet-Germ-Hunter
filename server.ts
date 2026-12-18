@@ -2194,6 +2194,10 @@ app.get("/api/bitget/status", async (req, res) => {
 app.post("/api/bitget/session", createRateLimiter(15, 60000), async (req, res) => {
   const verifiedUser = await authenticateExpressRequest(req);
   if (!verifiedUser) return res.status(401).json({ success: false, code: "FIREBASE_AUTH_REQUIRED", error: "Sign in before saving exchange credentials." });
+  const secondFactor = await checkTradingSecondFactor(twoFactorService, twoFactorGrants, verifiedUser.uid);
+  if (secondFactor.ok === false) {
+    return res.status(secondFactor.status).json({ success: false, code: secondFactor.reason, error: "Storing or verifying exchange credentials needs a current authenticator-app code." });
+  }
   const { apiKey, secretKey, passphrase } = req.body || {};
 
   if (!apiKey || !secretKey || !passphrase) {
@@ -2411,6 +2415,10 @@ app.post("/api/bitget/diagnostic", createRateLimiter(20, 60000), async (req, res
 app.post("/api/bitget/verify", createRateLimiter(15, 60000), async (req, res) => {
   const verifiedUser = await authenticateExpressRequest(req);
   if (!verifiedUser) return res.status(401).json({ success: false, code: "FIREBASE_AUTH_REQUIRED", error: "Sign in before verifying or saving exchange credentials." });
+  const secondFactor = await checkTradingSecondFactor(twoFactorService, twoFactorGrants, verifiedUser.uid);
+  if (secondFactor.ok === false) {
+    return res.status(secondFactor.status).json({ success: false, code: secondFactor.reason, error: "Storing or verifying exchange credentials needs a current authenticator-app code." });
+  }
   const sessionTokenHeader = (req.headers["x-bitget-session-token"] as string) || "";
   const creds = getBitgetCredentials(req.body || req, sessionTokenHeader, verifiedUser);
 
