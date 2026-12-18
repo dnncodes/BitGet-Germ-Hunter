@@ -30,6 +30,8 @@ import { fetchBitgetCandles, fetchPoolCandles } from "./src/server/candleService
 import { registerTwoFactorRoutes } from "./src/server/twoFactorRoutes";
 import { createTwoFactorServiceProvider } from "./src/server/twoFactorService";
 import { StepUpGrants } from "./src/security/tradingSecondFactor";
+import { registerBitgetKeyRoutes } from "./src/server/bitgetKeyRoutes";
+import { createBitgetKeyServiceProvider } from "./src/server/bitgetKeyService";
 import { checkTradingSecondFactor } from "./src/security/tradingSecondFactor";
 import {
   claimClientOidIdempotency,
@@ -4220,6 +4222,17 @@ registerTwoFactorRoutes(app, {
   getService: twoFactorService,
   limiter: createRateLimiter(20, 60_000),
   grants: twoFactorGrants,
+});
+
+// Per-user encrypted Bitget keys. Saving or deleting needs a current 2FA window.
+registerBitgetKeyRoutes(app, {
+  authenticate: async (req) => {
+    const user = await authenticateExpressRequest(req);
+    return user ? { uid: user.uid } : null;
+  },
+  getKeyStore: createBitgetKeyServiceProvider(),
+  checkSecondFactor: (uid) => checkTradingSecondFactor(twoFactorService, twoFactorGrants, uid),
+  limiter: createRateLimiter(20, 60_000),
 });
 
 app.get("/api/finnhub/macro", createRateLimiter(30, 60_000), async (_req, res) => {
