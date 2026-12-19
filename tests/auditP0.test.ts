@@ -112,3 +112,10 @@ test('asset class: observed equity, wrapped BTC and stablecoin contracts are exc
     );
   }
 });
+
+// 7. Control (original test 5): fully verified inputs leave the composite unchanged.
+test('P0-2 control: fully verified inputs keep the composite as 0.75 quant + 0.25 qual', () => {
+  const [snap] = evaluateAndScoreUniverse([makeCandidate()], RUN, DEFAULT_SCAN_CONFIG, NOW_MS);
+  assert.equal(snap.status, 'QUALIFIED', 'precondition: candidate must qualify');
+  assert.equal(snap.compositeScore, Math.round(0.75 * snap.quantScore + 0.25 * snap.qualScore));
+});

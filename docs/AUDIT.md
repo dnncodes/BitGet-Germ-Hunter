@@ -173,3 +173,9 @@ Known consequence: with no verified mapping source, the divergence check is off 
 - Volume and 1h/24h price-change inputs for the replay fixture were not captured, so the replay does not test the volume-to-liquidity gate on real values.
 - Telegram was not dispatched. Parity was checked on formatter output only, not on delivered messages.
 - The UI rendering of the threshold figures (P1-11) was not re-checked in this pass.
+
+### 8.5 Closure of the remaining verification gaps
+- **Original eight tests, baseline (0075c2b) vs HEAD.** Vol unverified stop: baseline FAIL `0.035 != 0.15`, HEAD PASS. Vol control: PASS / PASS. DISQUALIFIED composite zero: baseline FAIL `57 != 0`, HEAD PASS. GoPlus cap 49: baseline FAIL `53 > 49`, HEAD PASS. Verified composite unchanged: PASS / PASS (control). Venue ticker-only collision: baseline FAIL, end-to-end through `runLiveScan` with stubbed upstream, `actual ['Bitget'], expected []`, HEAD PASS (tests/auditVenueReplay.test.ts). Venue verified-mapping and other-chain tests call `resolveBitgetListing`, which is absent on the baseline, so they are NOT RUNNABLE there. Their results are HEAD PASS only.
+- **Live ranking bypass** (`applyCompositeRanking`) and **asset-class denylist** baseline results are in 8.1.
+- **Telegram parity, live.** Final run run_1797712507082_6b4015: 19/19 snapshots match, including the zero-bar sigma label (`UNVERIFIED`, no `(est)`). An earlier run showed a 55/56 result, which was a checker bug: its substring check matched `7.5%` inside a verified sigma such as 17.5%. The check now tests the `(est)` marker and the exact `σ: 7.5%` label. That earlier run's text was not re-inspected.
+- **Full suite on HEAD:** 47/47 pass. `tsc --noEmit` clean.
