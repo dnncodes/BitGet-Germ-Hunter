@@ -13,6 +13,7 @@ import {
   VerifiedCatalyst,
 } from './scanTypes';
 import { clamp, formatCompactUsd, formatPriceUsd } from './quantEngine';
+import { applyCompositeCompletenessCap } from './compositeCap';
 
 export const UNVERIFIED_LABEL = 'Unverified / Not in feed';
 
@@ -91,9 +92,9 @@ export function buildCleanTelegramSniperRecord(
   const priceGateLabel = priceGatePass ? 'PASS' : 'FAIL';
 
   const vol = snapshot.quantBreakdown.volatility;
-  const volLabel = vol
-    ? `${vol.scaledVolatilityPct.toFixed(1)}%${vol.verified ? '' : ' (est)'}`
-    : 'N/A';
+  // P0 (audit): an unverified volatility is never printed as a number. The fallback is a floor
+  // (e.g. max(...,6.0) x 1.25 = 7.5%), so a figure would look measured when it is not.
+  const volLabel = vol ? (vol.verified ? `${vol.scaledVolatilityPct.toFixed(1)}%` : 'UNVERIFIED') : 'N/A';
 
   const reg = snapshot.quantBreakdown.regression;
   const slopeDir = reg && reg.verified
@@ -566,9 +567,17 @@ export function applyCompositeRanking(
   const qw = totalW > 0 ? config.quantWeight / totalW : 0.75;
   const qlw = totalW > 0 ? config.qualWeight / totalW : 0.25;
 
+  // P0-2 (audit): the live ranking path must apply the same completeness cap as scoring.
+  // Previously this recomputed compositeScore from raw scores and silently removed the cap.
   const updated = snapshots.map((s) => ({
     ...s,
-    compositeScore: Math.round(clamp(qw * s.quantScore + qlw * s.qualScore, 0, 100)),
+    compositeScore: applyCompositeCompletenessCap({
+      status: s.status,
+      compositeScore: clamp(qw * s.quantScore + qlw * s.qualScore, 0, 100),
+      volatilityVerified: s.quantBreakdown.volatility.verified,
+      regressionVerified: s.quantBreakdown.regression.verified,
+      goPlusVerified: s.securityAuditStatus === 'VERIFIED',
+    }).compositeScore,
   }));
 
   const statusOrder: Record<GermSnapshot['status'], number> = {

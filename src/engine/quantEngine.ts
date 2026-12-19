@@ -23,6 +23,12 @@ import {
   VolatilityTelemetry,
 } from './scanTypes';
 import { buildDeterministicNarrative } from './groundedNarrative';
+import { applyCompositeCompletenessCap } from './compositeCap';
+export {
+  applyCompositeCompletenessCap,
+  INCOMPLETE_COMPOSITE_CAP,
+  type CompletenessInput,
+} from './compositeCap';
 
 export function clamp(val: number, min: number, max: number): number {
   if (!Number.isFinite(val)) return min;
@@ -558,6 +564,13 @@ export interface HardGateResult {
   overextensionPenalty: number;
 }
 
+/** Observed non-target assets from live feeds (audit 2026-12-19). Keys are lowercase contract addresses. */
+export const EXCLUDED_ASSET_CONTRACTS: Readonly<Record<string, string>> = {
+  '0xb20000000000000000000078ee7ce2fe4908108c': 'TOKENIZED_EQUITY (NVDAC, Base)',
+  '0x72dfb2e44f59c5ad2bafe84314e5b99a7cd5075e': 'WRAPPED_BTC (CIRBTC, Ethereum)',
+  '0x004b506865409877c9fa29bfb1eba929984b9bbc': 'STABLECOIN (USDG, Arbitrum)',
+};
+
 /**
  * Evaluates all 5 deterministic Sub-$1.00 Hard Fail-Closed Sniper Gates BEFORE quantitative scoring.
  */
@@ -571,6 +584,16 @@ export function evaluateHardGates(
   let isConflicted = false;
   let isWatchOnly = false;
   let overextensionPenalty = 0;
+
+  // 0. Asset-class denylist (audit P0): tokenized equities, wrapped BTC and stablecoins are not
+  // sniper targets even when their price happens to sit under $1.00. Keyed by contract address
+  // (lowercase); this is an observed-case list, not a full classifier.
+  const excludedAssetClass = EXCLUDED_ASSET_CONTRACTS[candidate.contractAddress.toLowerCase()];
+  if (excludedAssetClass) {
+    disqualificationReasons.push(
+      `ASSET_CLASS_EXCLUDED: ${excludedAssetClass} is outside the crypto sniper universe`
+    );
+  }
 
   // 1. Freshness TTL & Sub-$1.00 Price Ceiling Gate
   const fetchedMs = Date.parse(candidate.fetchedAt);
@@ -1096,40 +1119,6 @@ export function evaluateAndScoreUniverse(
 
     return baseSnapshot;
   });
-}
-
-/** Composite ceiling applied when a critical input is unverified (audit P0: no full score on missing data). */
-export const INCOMPLETE_COMPOSITE_CAP = 49;
-
-export interface CompletenessInput {
-  status: GermSnapshot['status'];
-  compositeScore: number;
-  volatilityVerified: boolean;
-  regressionVerified: boolean;
-  goPlusVerified: boolean;
-}
-
-/**
- * Hard-caps a composite score when GoPlus, volatility or regression inputs are unverified,
- * and zeroes it for DISQUALIFIED tokens. Pure and deterministic.
- */
-export function applyCompositeCompletenessCap(input: CompletenessInput): {
-  compositeScore: number;
-  capReason: string | null;
-} {
-  if (input.status === 'DISQUALIFIED') {
-    return { compositeScore: 0, capReason: 'DISQUALIFIED_GATES' };
-  }
-  const base = clamp(Math.round(input.compositeScore), 0, 100);
-  const reasons: string[] = [];
-  if (!input.goPlusVerified) reasons.push('GOPLUS_UNVERIFIED');
-  if (!input.volatilityVerified) reasons.push('VOLATILITY_UNVERIFIED');
-  if (!input.regressionVerified) reasons.push('REGRESSION_UNVERIFIED');
-  if (reasons.length === 0) return { compositeScore: base, capReason: null };
-  return {
-    compositeScore: Math.min(base, INCOMPLETE_COMPOSITE_CAP),
-    capReason: `INCOMPLETE: ${reasons.join(', ')}`,
-  };
 }
 
 export interface VerifiedCexMapping {
