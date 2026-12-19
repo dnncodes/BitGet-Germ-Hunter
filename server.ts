@@ -31,14 +31,17 @@ import {
   evaluateUserExecutionGate,
   hasCommittedClientOid,
   loadUserRiskControlState,
-  sanitizeFirestoreDocId,
+  sanitizeClientOid,
   saveUserRiskControlState,
-} from "./src/server/firestoreRiskStore";
+} from "./src/server/riskStore";
+import { closePool, ensureSchema } from "./src/server/db";
 
 dotenv.config();
 
 const app = express();
-const PORT = 3000;
+const PORT = Number(process.env.PORT) || 3000;
+// Caddy is the only proxy in front of the app. Trust exactly one hop so per-client rate limits see the real IP.
+app.set("trust proxy", 1);
 
 // Hardened Security Headers Middleware (Iframe embedding permitted for AI Studio Preview)
 app.use((_req, res, next) => {
@@ -367,6 +370,11 @@ async function generateGeminiJsonWithResilience(
     fallbackNotice: `Gemini models experiencing ${lastReason}; analysis verified via Live DexScreener + Bitget Spot V2 Market Feeds.`,
   };
 }
+
+// Liveness probe for Docker / Caddy health checks: no auth, no external calls.
+app.get("/healthz", (_req, res) => {
+  res.status(200).json({ status: "ok" });
+});
 
 // Health Check API
 app.get("/api/health", (_req, res) => {
@@ -2942,7 +2950,7 @@ app.get("/api/bitget/ticker", async (req, res) => {
   }
 });
 
-// Per-User Persistent Risk Controls API (Firestore users/{uid}/risk_controls/state)
+// Per-User Persistent Risk Controls API (PostgreSQL risk_controls table, keyed by verified Firebase uid)
 const RiskControlsPatchSchema = z.object({
   killSwitchEngaged: z.boolean().optional(),
   killSwitchReason: z.string().max(300).optional(),
@@ -2985,18 +2993,18 @@ app.post("/api/risk/controls", createRateLimiter(30, 60000), async (req, res) =>
     return res.status(400).json({ success: false, error: "Invalid risk control parameters." });
   }
   try {
-    const { state, persistedToFirestore } = await saveUserRiskControlState(user, parsed.data);
-    if (!persistedToFirestore) {
+    const { state, persisted } = await saveUserRiskControlState(user, parsed.data);
+    if (!persisted) {
       return res.status(503).json({ success: false, code: "RISK_STATE_NOT_PERSISTED", error: "Risk controls were not saved; trading remains unavailable." });
     }
     const gate = evaluateUserExecutionGate(state);
-    return res.json({ success: true, persistedToFirestore, state, gate });
+    return res.json({ success: true, persisted, state, gate });
   } catch {
     return res.status(503).json({ success: false, code: "RISK_STATE_UNAVAILABLE", error: "Risk controls could not be read or saved." });
   }
 });
 
-// Bitget Order Placement Endpoint with Per-User Firestore Kill Switch, Drawdown Breaker & Atomic clientOid Idempotency
+// Bitget Order Placement Endpoint with Per-User Database Kill Switch, Drawdown Breaker & Atomic clientOid Idempotency
 app.post("/api/bitget/order", createRateLimiter(30, 60000), async (req, res) => {
   // 0. MANDATORY FIREBASE AUTHENTICATION FIRST (Fail-Closed 401 before body parsing)
   const verifiedUser = await authenticateExpressRequest(req);
@@ -3075,7 +3083,7 @@ app.post("/api/bitget/order", createRateLimiter(30, 60000), async (req, res) => 
   const creds = getBitgetCredentials(req.body, sessionTokenHeader, verifiedUser);
 
   // Preserve caller's clientOid (sanitized) for deterministic idempotency; generate fallback only if absent
-  const clientOid = sanitizeFirestoreDocId(
+  const clientOid = sanitizeClientOid(
     typeof requestedClientOid === "string" && requestedClientOid.trim().length >= 6
       ? requestedClientOid
       : `gg_${sanitizedSymbol.toLowerCase().slice(0, 8)}_${Date.now().toString(36)}`
@@ -3119,13 +3127,13 @@ app.post("/api/bitget/order", createRateLimiter(30, 60000), async (req, res) => 
     });
   }
 
-  // Firestore risk fields are caller-writable and cannot serve as independent enforcement authority.
+  // Risk fields are caller-writable and cannot serve as independent enforcement authority.
   // Keep live trading disabled until a server-owned risk store and execution service are configured.
   if (creds.isConfigured && verifiedUser) {
     return res.status(503).json({
       success: false,
       code: "TRUSTED_RISK_STORE_REQUIRED",
-      error: "Live orders are disabled: current Firestore risk controls are editable by the signed-in user and cannot independently enforce trading limits. No exchange order was sent.",
+      error: "Live orders are disabled: current risk controls are editable by the signed-in user and cannot independently enforce trading limits. No exchange order was sent.",
     });
   }
 
@@ -3191,10 +3199,10 @@ app.post("/api/bitget/order", createRateLimiter(30, 60000), async (req, res) => 
         return res.status(409).json({
           success: false,
           code: "DUPLICATE_CLIENT_OID",
-          error: `IDEMPOTENCY BLOCK: Order clientOid '${clientOid}' was already claimed in Firestore.`,
+          error: `IDEMPOTENCY BLOCK: Order clientOid '${clientOid}' was already claimed.`,
         });
       }
-      if (!claim.claimed || !claim.persistedToFirestore) {
+      if (!claim.claimed || !claim.persisted) {
         return res.status(503).json({ success: false, code: "IDEMPOTENCY_UNAVAILABLE", error: "Live order blocked because durable idempotency could not be confirmed." });
       }
 
@@ -3234,7 +3242,7 @@ app.post("/api/bitget/order", createRateLimiter(30, 60000), async (req, res) => 
         return res.json({
           success: true,
           isRealAccount: true,
-          idempotencyPersisted: claim.persistedToFirestore,
+          idempotencyPersisted: claim.persisted,
           message: "Bitget accepted the order request; fill status is not yet confirmed.",
           order: {
             id: data.data?.orderId || clientOid,
@@ -3291,7 +3299,7 @@ app.post("/api/bitget/order", createRateLimiter(30, 60000), async (req, res) => 
         error: `IDEMPOTENCY BLOCK: Order clientOid '${clientOid}' was already committed for this account.`,
       });
     }
-    if (!claim.claimed || !claim.persistedToFirestore) {
+    if (!claim.claimed || !claim.persisted) {
       return res.status(503).json({ success: false, code: "IDEMPOTENCY_UNAVAILABLE", error: "Order receipt was not stored; no order was executed." });
     }
   }
@@ -3359,7 +3367,7 @@ app.post("/api/telegram-webhook-ping", createRateLimiter(20, 60000), async (_req
       statusCode: 200,
       latencyMs: Date.now() - startTime,
       lastChecked: Date.now(),
-      message: "TELEGRAM_BOT_TOKEN is not configured on the server. Grounded UI alerts still log locally and to Firestore.",
+      message: "TELEGRAM_BOT_TOKEN is not configured on the server. Grounded UI alerts still log locally.",
     });
   }
 
@@ -4323,10 +4331,33 @@ async function startServer() {
     });
   }
 
-  app.listen(PORT, "0.0.0.0", () => {
+  if (process.env.DATABASE_URL) {
+    try {
+      await ensureSchema();
+      console.log("[db] PostgreSQL schema verified");
+    } catch (err: any) {
+      console.error("[db] Failed to prepare PostgreSQL schema:", err?.message || err);
+      process.exit(1);
+    }
+  } else {
+    console.warn("[db] DATABASE_URL is not set: persisted risk controls are unavailable and live orders stay disabled.");
+  }
+
+  const server = app.listen(PORT, "0.0.0.0", () => {
     console.log(`Golden Germ Hunter v3.2 Server running on http://0.0.0.0:${PORT}`);
     startScheduledScanLoop();
   });
+
+  // Graceful shutdown: stop accepting connections, then release database connections.
+  const shutdown = (signal: string) => {
+    console.log(`[server] ${signal} received, shutting down`);
+    server.close(() => {
+      closePool().finally(() => process.exit(0));
+    });
+    setTimeout(() => process.exit(1), 10_000).unref();
+  };
+  process.on("SIGTERM", () => shutdown("SIGTERM"));
+  process.on("SIGINT", () => shutdown("SIGINT"));
 }
 
 startServer();

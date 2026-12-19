@@ -187,8 +187,13 @@ export default async function handler(req: Request): Promise<Response> {
       }), { status: 503, headers: { 'Content-Type': 'application/json' } });
     }
 
-    const adminEmails = new Set(['thengigidavid@gmail.com', 'dnncodes@gmail.com']);
-    const mayUseServerCredentials = adminEmails.has(verifiedUser.email);
+    const adminEmails = new Set(
+      String(process.env.ADMIN_EMAILS || '')
+        .split(',')
+        .map((e) => e.trim().toLowerCase())
+        .filter(Boolean)
+    );
+    const mayUseServerCredentials = adminEmails.has(String(verifiedUser.email || '').toLowerCase());
     const apiKey = credentials?.apiKey || (mayUseServerCredentials ? process.env.BITGET_API_KEY : '');
     const secretKey = credentials?.secretKey || (mayUseServerCredentials ? process.env.BITGET_SECRET_KEY : '');
     const passphrase = credentials?.passphrase || (mayUseServerCredentials ? process.env.BITGET_PASSPHRASE : '');
