@@ -1,6 +1,6 @@
 // P0-1 end-to-end replay: runs the REAL ingestion path (runLiveScan -> hydrateCandidates) with
-// fetch stubbed to observed responses. Runs on the pre-fix baseline too, which is what gives the
-// venue bug a genuine red result rather than an import error.
+// fetch stubbed to observed responses. These run on the pre-fix baseline too, which is what gives
+// the venue bug a genuine red result rather than an import error.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
@@ -10,24 +10,26 @@ const json = (body: unknown, status = 200) =>
   new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
 
 // Observed on 2026-12-19: Base AEON DEX price 0.00004172; Bitget AEONUSDT 0.01449.
-function stubFetch(): () => void {
+// Upstream stub for one token on one chain. Everything else returns 500, so GoPlus, Finnhub
+// and Gemini fail closed.
+function stubFetch(chain: 'base' | 'ethereum'): () => void {
   const original = globalThis.fetch;
   globalThis.fetch = (async (input: any) => {
     const url = String(typeof input === 'string' ? input : input?.url ?? input);
     if (url.startsWith('https://api.dexscreener.com/token-boosts')) {
-      return json([{ chainId: 'base', tokenAddress: AEON_BASE }]);
+      return json([{ chainId: chain, tokenAddress: AEON_BASE }]);
     }
     if (url.startsWith('https://api.dexscreener.com/token-profiles')) return json([]);
     if (url.startsWith('https://api.geckoterminal.com/')) return json({ data: [] });
     if (url.startsWith('https://api.bitget.com/api/v2/spot/market/tickers')) {
       return json({ code: '00000', data: [{ symbol: 'AEONUSDT', lastPr: '0.01449' }] });
     }
-    if (url.startsWith('https://api.dexscreener.com/tokens/v1/base/')) {
+    if (url.startsWith(`https://api.dexscreener.com/tokens/v1/${chain}/`)) {
       return json([
         {
-          chainId: 'base',
+          chainId: chain,
           dexId: 'uniswap',
-          url: 'https://dexscreener.com/base/aeon',
+          url: `https://dexscreener.com/${chain}/aeon`,
           pairAddress: '0xpair',
           baseToken: { address: AEON_BASE, symbol: 'AEON', name: 'AEON' },
           quoteToken: { symbol: 'WETH' },
@@ -41,23 +43,35 @@ function stubFetch(): () => void {
         },
       ]);
     }
-    return json({ error: 'stubbed upstream unavailable' }, 500); // GoPlus, Finnhub, Gemini: fail closed
+    return json({ error: 'stubbed upstream unavailable' }, 500);
   }) as typeof fetch;
   return () => {
     globalThis.fetch = original;
   };
 }
 
-test('P0-1 end-to-end: ticker-only AEON collision does not claim a Bitget listing', async () => {
-  const restore = stubFetch();
+async function scanAeon(chain: 'base' | 'ethereum') {
+  const restore = stubFetch(chain);
   try {
     const mod: any = await import('../src/server/liveScanWorker');
     const { snapshots } = await mod.runLiveScan({ trigger: 'MANUAL', watchlist: [] });
     const aeon = snapshots.find((s: any) => s.symbol === 'AEON');
-    assert.ok(aeon, 'AEON must be in the replayed universe');
-    assert.deepEqual(aeon.verifiedExchangeListings, [], 'Base AEON must not inherit Bitget AEONUSDT');
-    assert.equal(aeon.secondaryPriceUsd, null, 'no CEX price may be attached by ticker');
+    assert.ok(aeon, `AEON on ${chain} must be in the replayed universe`);
+    return aeon;
   } finally {
     restore();
   }
+}
+
+test('P0-1 e2e: Base AEON (ticker collision with Bitget AEONUSDT) claims no listing', async () => {
+  const aeon = await scanAeon('base');
+  assert.deepEqual(aeon.verifiedExchangeListings, [], 'Base AEON must not inherit Bitget AEONUSDT');
+  assert.equal(aeon.secondaryPriceUsd, null, 'no CEX price may be attached by ticker');
+});
+
+test('P0-1 e2e: same contract on another chain (Ethereum) claims no listing', async () => {
+  const aeon = await scanAeon('ethereum');
+  assert.equal(aeon.chain, 'Ethereum', 'snapshot must come from the Ethereum pair');
+  assert.deepEqual(aeon.verifiedExchangeListings, [], 'Ethereum pair must not inherit a Bitget listing by ticker');
+  assert.equal(aeon.secondaryPriceUsd, null);
 });

@@ -179,3 +179,9 @@ Known consequence: with no verified mapping source, the divergence check is off 
 - **Live ranking bypass** (`applyCompositeRanking`) and **asset-class denylist** baseline results are in 8.1.
 - **Telegram parity, live.** Final run run_1797712507082_6b4015: 19/19 snapshots match, including the zero-bar sigma label (`UNVERIFIED`, no `(est)`). An earlier run showed a 55/56 result, which was a checker bug: its substring check matched `7.5%` inside a verified sigma such as 17.5%. The check now tests the `(est)` marker and the exact `σ: 7.5%` label. That earlier run's text was not re-inspected.
 - **Full suite on HEAD:** 47/47 pass. `tsc --noEmit` clean.
+
+### 8.6 Final closure (venue e2e and fresh live parity)
+- **Venue, end-to-end on baseline 0075c2b:** tests/auditVenueReplay.test.ts now has two cases, Base AEON and Ethereum AEON (same contract, other chain). Both FAIL on the baseline with `actual ['Bitget'], expected []`. Both PASS on HEAD.
+- **Still NOT RUNNABLE on baseline:** the verified-mapping positive case and the pure `resolveBitgetListing` unit cases. The baseline has no mapping concept, so there is no baseline result to compare. The positive case stays a unit-level control on HEAD only.
+- **Fresh live runs with parity (current checker):** run_1797712578873_d12044 (56 universe) 56/56; run_1797712583585_87fb24 (19 universe) 19/19; run_1797712587380_72f882 (19 universe) 19/19. Zero violations of price ceiling, DISQUALIFIED composite, or Bitget claims in all three. Volatility is verified for 4/56 in the first run and 0/19 in the others. Unverified sigma prints UNVERIFIED with no "(est)" marker.
+- **Not recoverable:** the earlier 55/56 run's text was not saved, so the claim that it was a checker false positive is not re-inspected. Runs made before the parity check existed have no parity result.
