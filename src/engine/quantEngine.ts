@@ -23,6 +23,12 @@ import {
   VolatilityTelemetry,
 } from './scanTypes';
 import { buildDeterministicNarrative } from './groundedNarrative';
+import { applyCompositeCompletenessCap } from './compositeCap';
+export {
+  applyCompositeCompletenessCap,
+  INCOMPLETE_COMPOSITE_CAP,
+  type CompletenessInput,
+} from './compositeCap';
 
 export function clamp(val: number, min: number, max: number): number {
   if (!Number.isFinite(val)) return min;
@@ -158,6 +164,30 @@ export function computeLogReturnVolatility(
  *   alpha = y_bar - beta * x_bar
  *   sigma_e = sqrt( sum((y_t - y_hat_t)^2) / (n - 2) )
  */
+/**
+ * Audit v3.2 P0-B: sizing gate on the volatility estimate. The proxy fallback (no or few bars) is
+ * a bounded guess with a 7.5% floor, so it must never size an order. Requires verified bars and N >= 12.
+ */
+export const MIN_VERIFIED_VOL_BARS = 12;
+
+export function gateSizingOnVolatility(vol: { verified: boolean; sampleCount: number }): {
+  allowed: boolean;
+  sizeMultiplier: 0 | 1;
+  reason: string;
+} {
+  if (!vol.verified) {
+    return { allowed: false, sizeMultiplier: 0, reason: 'UNVERIFIED sigma: no verified OHLCV bars, sizing blocked' };
+  }
+  if (vol.sampleCount < MIN_VERIFIED_VOL_BARS) {
+    return {
+      allowed: false,
+      sizeMultiplier: 0,
+      reason: `UNVERIFIED sigma: N=${vol.sampleCount} < ${MIN_VERIFIED_VOL_BARS} bars, sizing blocked`,
+    };
+  }
+  return { allowed: true, sizeMultiplier: 1, reason: 'verified sigma' };
+}
+
 export function computeOlsLogRegression(
   closes: number[] | undefined,
   currentPrice: number
@@ -288,12 +318,13 @@ export function computeStructuralTradePlan(
 
   const precision = safePrice >= 1 ? 4 : safePrice >= 0.01 ? 5 : 8;
   const maxStopCap = clamp(config.stopLossPct, 0.03, 0.35);
-  const sigmaPeriodFrac = clamp(volatility.scaledVolatilityPct / 100, 0.02, 1.5);
-  const volStopFrac = clamp(
-    config.stopSigmaMultiplier * sigmaPeriodFrac * 0.5,
-    0.035,
-    maxStopCap
-  );
+  // P0 (audit): an unverified fallback volatility must never tighten the stop or shape targets.
+  const sigmaPeriodFrac = volatility.verified
+    ? clamp(volatility.scaledVolatilityPct / 100, 0.02, 1.5)
+    : 0;
+  const volStopFrac = volatility.verified
+    ? clamp(config.stopSigmaMultiplier * sigmaPeriodFrac * 0.5, 0.035, maxStopCap)
+    : maxStopCap;
 
   // Structural support distance from OLS lower channel band and recent swing low
   const candidatesStopFracs: number[] = [volStopFrac];
@@ -557,6 +588,13 @@ export interface HardGateResult {
   overextensionPenalty: number;
 }
 
+/** Observed non-target assets from live feeds (audit 2026-12-19). Keys are lowercase contract addresses. */
+export const EXCLUDED_ASSET_CONTRACTS: Readonly<Record<string, string>> = {
+  '0xb20000000000000000000078ee7ce2fe4908108c': 'TOKENIZED_EQUITY (NVDAC, Base)',
+  '0x72dfb2e44f59c5ad2bafe84314e5b99a7cd5075e': 'WRAPPED_BTC (CIRBTC, Ethereum)',
+  '0x004b506865409877c9fa29bfb1eba929984b9bbc': 'STABLECOIN (USDG, Arbitrum)',
+};
+
 /**
  * Evaluates all 5 deterministic Sub-$1.00 Hard Fail-Closed Sniper Gates BEFORE quantitative scoring.
  */
@@ -570,6 +608,16 @@ export function evaluateHardGates(
   let isConflicted = false;
   let isWatchOnly = false;
   let overextensionPenalty = 0;
+
+  // 0. Asset-class denylist (audit P0): tokenized equities, wrapped BTC and stablecoins are not
+  // sniper targets even when their price happens to sit under $1.00. Keyed by contract address
+  // (lowercase); this is an observed-case list, not a full classifier.
+  const excludedAssetClass = EXCLUDED_ASSET_CONTRACTS[candidate.contractAddress.toLowerCase()];
+  if (excludedAssetClass) {
+    disqualificationReasons.push(
+      `ASSET_CLASS_EXCLUDED: ${excludedAssetClass} is outside the crypto sniper universe`
+    );
+  }
 
   // 1. Freshness TTL & Sub-$1.00 Price Ceiling Gate
   const fetchedMs = Date.parse(candidate.fetchedAt);
@@ -1082,16 +1130,57 @@ export function evaluateAndScoreUniverse(
     );
     baseSnapshot.groundedNarrative = deterministicNarrative;
     baseSnapshot.qualScore = deterministicNarrative.qualScore;
-    baseSnapshot.compositeScore = Math.round(
-      clamp(
+    // P0 (audit): disqualified tokens and tokens with unverified critical inputs must not
+    // carry a composite score that looks like a ranking.
+    baseSnapshot.compositeScore = applyCompositeCompletenessCap({
+      status: baseSnapshot.status,
+      compositeScore:
         config.quantWeight * baseSnapshot.quantScore + config.qualWeight * baseSnapshot.qualScore,
-        0,
-        100
-      )
-    );
+      volatilityVerified: volatility.verified,
+      regressionVerified: regression.verified,
+      goPlusVerified: candidate.securityAuditStatus === 'VERIFIED',
+    }).compositeScore;
 
     return baseSnapshot;
   });
+}
+
+export interface VerifiedCexMapping {
+  chainId: string;
+  contractAddress: string;
+  decimals: number;
+  cexBase: string;
+}
+
+/**
+ * Bitget listing resolution (audit P0). A CEX ticker is never matched to a DEX token by symbol alone:
+ * a match requires a verified mapping whose (chainId, contractAddress, decimals) all equal the DEX
+ * token's, and whose cexBase has a live Bitget price. Missing decimals never match.
+ */
+export function resolveBitgetListing(input: {
+  chainId: string;
+  contractAddress: string;
+  decimals: number | null;
+  cexPriceBySymbol: Map<string, number>;
+  verifiedMappings?: VerifiedCexMapping[];
+}): { listed: boolean; secondaryPriceUsd: number | null } {
+  if (input.decimals === null || !Number.isInteger(input.decimals)) {
+    return { listed: false, secondaryPriceUsd: null };
+  }
+  const chain = input.chainId.toLowerCase();
+  const address = input.contractAddress.toLowerCase();
+  const mapping = (input.verifiedMappings || []).find(
+    (m) =>
+      m.chainId.toLowerCase() === chain &&
+      m.contractAddress.toLowerCase() === address &&
+      m.decimals === input.decimals
+  );
+  if (!mapping) return { listed: false, secondaryPriceUsd: null };
+  const price = input.cexPriceBySymbol.get(mapping.cexBase.toUpperCase());
+  if (price === undefined || !Number.isFinite(price) || price <= 0) {
+    return { listed: false, secondaryPriceUsd: null };
+  }
+  return { listed: true, secondaryPriceUsd: price };
 }
 
 export function isSnapshotStale(snapshot: Pick<GermSnapshot, 'expiresAt'>, nowMs = Date.now()): boolean {

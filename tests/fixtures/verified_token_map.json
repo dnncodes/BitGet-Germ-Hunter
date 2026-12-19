@@ -1,0 +1,11 @@
+{
+  "_note": "TEST FIXTURE ONLY. Synthetic addresses for deterministic unit tests. Entries are not evidence about any real token and must not be loaded by production code.",
+  "entries": [
+    {
+      "chainId": "base",
+      "contractAddress": "0x00000000000000000000000000000000000000c1",
+      "decimals": 18,
+      "cexBase": "TESTCOIN"
+    }
+  ]
+}

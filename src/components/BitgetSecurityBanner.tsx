@@ -25,6 +25,7 @@ import { bitgetService } from '../utils/bitgetService';
 import { bitgetDiagnosticService, DiagnosticDetailedState } from '../utils/bitgetDiagnosticService';
 import { BitgetConnectionStatus } from '../types/bitget';
 import { haptic } from '../utils/hapticFeedback';
+import { deriveAuthDisplayState } from '../utils/authDisplayState';
 
 interface BitgetSecurityBannerProps {
   onOpenApiKeyModal?: () => void;
@@ -84,6 +85,8 @@ export const BitgetSecurityBanner: React.FC<BitgetSecurityBannerProps> = ({
   const slippageCap = botRules.slippageTolerancePct || 1.5;
 
   // Determine Dynamic Color Status System
+  // Audit v3.2 P0-A: the label comes from the same derived state the terminal uses.
+  const authDisplay = deriveAuthDisplayState({ isRealAccount, diagnosticStatus: diagnostic.status });
   const getBannerStatusConfig = () => {
     switch (diagnostic.status) {
       case 'Protected':
@@ -114,7 +117,7 @@ export const BitgetSecurityBanner: React.FC<BitgetSecurityBannerProps> = ({
           badgeBg: isRealAccount ? 'bg-red-500/15 text-red-400 border-red-500/40' : 'bg-[#D4AF37]/15 text-[#D4AF37] border-[#D4AF37]/40',
           icon: isRealAccount ? <ShieldX className="w-5 h-5 text-red-400" /> : <ShieldCheck className="w-5 h-5 text-[#D4AF37]" />,
           iconBox: isRealAccount ? 'bg-red-500/10 border-red-500/40 text-red-400' : 'bg-[#D4AF37]/10 border-[#D4AF37]/40 text-[#D4AF37]',
-          statusLabel: isRealAccount ? '✕ STATE: DISCONNECTED (HANDSHAKE REQUIRED)' : '● STATE: DEMO SIMULATION (ZERO RISK)',
+          statusLabel: authDisplay.mode === 'DISCONNECTED' ? `✕ STATE: ${authDisplay.label.replace('STATE: ', '')}` : `● ${authDisplay.label}`,
           subtitle: diagnostic.userMessage || 'No Active Real Account Linked • Running Safe Sandboxed Calculations'
         };
     }

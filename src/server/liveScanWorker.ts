@@ -18,6 +18,7 @@ import {
 } from '../engine/scanTypes';
 import {
   evaluateAndScoreUniverse,
+  resolveBitgetListing,
   isRunStale,
   normalizeTaxToPercent,
 } from '../engine/quantEngine';
@@ -465,7 +466,17 @@ async function hydrateCandidates(
     const buys24h = typeof pair?.txns?.h24?.buys === 'number' ? pair.txns.h24.buys : null;
     const sells24h = typeof pair?.txns?.h24?.sells === 'number' ? pair.txns.h24.sells : null;
 
-    const bitgetSpotPrice = bitgetPriceBySymbol.get(symbol) ?? null;
+    // P0 (audit): a Bitget ticker is never matched to a DEX token by symbol alone. No verified
+    // chain+contract to CEX mapping source exists yet, so no listing is claimed (fail-closed).
+    const dexDecimals = Number.isInteger(pair?.baseToken?.decimals) ? Number(pair.baseToken.decimals) : null;
+    const bitgetListing = resolveBitgetListing({
+      chainId: String(pair?.chainId || ''),
+      contractAddress,
+      decimals: dexDecimals,
+      cexPriceBySymbol: bitgetPriceBySymbol,
+      verifiedMappings: [],
+    });
+    const bitgetSpotPrice = bitgetListing.secondaryPriceUsd;
     const gpKey = chainMeta.goplusId ? `${chainMeta.goplusId}_${contractAddress.toLowerCase()}` : null;
     const gp = gpKey ? goPlusRiskMap.get(gpKey) : undefined;
 

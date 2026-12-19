@@ -1,0 +1,166 @@
+{
+  "capturedFrom": "live scan run_1797711950313_eea084 (fixed code, 2026-12-19)",
+  "note": "Values copied from the observed live payload. NOT captured in that export and set to neutral defaults: volume24hUsd (set to liquidityUsd), priceChange1hPct/24hPct (0). Candle bars = 0 for every token (live ohlcv_candles DEGRADED 0/14).",
+  "tokens": [
+    {
+      "observedRunId": "run_1797711950313_eea084",
+      "symbol": "NVDAC",
+      "chain": "Base",
+      "contractAddress": "0xb20000000000000000000078ee7ce2fE4908108C",
+      "priceUsd": 140.69,
+      "liquidityUsd": 4606124,
+      "marketCapUsd": 15414629,
+      "fdvUsd": 15414629,
+      "volume24hUsd": 4606124,
+      "securityAuditStatus": "UNVERIFIED",
+      "securityRiskScore": 100,
+      "observedStatus": "DISQUALIFIED",
+      "observedCompositeScore": 0,
+      "observedDisqualificationReasons": [
+        "PRICE_CEILING: Price $140.6900 exceeds $1.00 sniper ceiling",
+        "GOPLUS_AUDIT_REQUIRED: Verified GoPlus Security contract audit missing or incomplete (fail-closed block)",
+        "SECURITY_RISK: Contract risk score 100/100 exceeds 60 ceiling"
+      ],
+      "candleBars": 0,
+      "priceChange1hPct": 0,
+      "priceChange24hPct": 0
+    },
+    {
+      "observedRunId": "run_1797711950313_eea084",
+      "symbol": "CIRBTC",
+      "chain": "Ethereum",
+      "contractAddress": "0x72DFB2E44f59C5AD2bAFE84314E5b99a7cd5075E",
+      "priceUsd": 46958.69,
+      "liquidityUsd": 5206314,
+      "marketCapUsd": 40210501,
+      "fdvUsd": 40210501,
+      "volume24hUsd": 5206314,
+      "securityAuditStatus": "UNVERIFIED",
+      "securityRiskScore": 100,
+      "observedStatus": "DISQUALIFIED",
+      "observedCompositeScore": 0,
+      "observedDisqualificationReasons": [
+        "PRICE_CEILING: Price $46,958.69 exceeds $1.00 sniper ceiling",
+        "GOPLUS_AUDIT_REQUIRED: Verified GoPlus Security contract audit missing or incomplete (fail-closed block)",
+        "SECURITY_RISK: Contract risk score 100/100 exceeds 60 ceiling"
+      ],
+      "candleBars": 0,
+      "priceChange1hPct": 0,
+      "priceChange24hPct": 0
+    },
+    {
+      "observedRunId": "run_1797711950313_eea084",
+      "symbol": "USDG",
+      "chain": "Arbitrum",
+      "contractAddress": "0x004B506865409877C9fA29bfb1ebA929984B9bbC",
+      "priceUsd": 1.0008,
+      "liquidityUsd": 657609,
+      "marketCapUsd": 67712601,
+      "fdvUsd": 67712601,
+      "volume24hUsd": 657609,
+      "securityAuditStatus": "UNVERIFIED",
+      "securityRiskScore": 100,
+      "observedStatus": "DISQUALIFIED",
+      "observedCompositeScore": 0,
+      "observedDisqualificationReasons": [
+        "PRICE_CEILING: Price $1.0008 exceeds $1.00 sniper ceiling",
+        "GOPLUS_AUDIT_REQUIRED: Verified GoPlus Security contract audit missing or incomplete (fail-closed block)",
+        "SECURITY_RISK: Contract risk score 100/100 exceeds 60 ceiling"
+      ],
+      "candleBars": 0,
+      "priceChange1hPct": 0,
+      "priceChange24hPct": 0
+    },
+    {
+      "observedRunId": "run_1797711950313_eea084",
+      "symbol": "MORPHO",
+      "chain": "Base",
+      "contractAddress": "0xBAa5CC21fd487B8Fcc2F632f3F4E8D37262a0842",
+      "priceUsd": 1.71,
+      "liquidityUsd": 644149,
+      "marketCapUsd": 1217996993,
+      "fdvUsd": 1217996993,
+      "volume24hUsd": 644149,
+      "securityAuditStatus": "UNVERIFIED",
+      "securityRiskScore": 100,
+      "observedStatus": "DISQUALIFIED",
+      "observedCompositeScore": 0,
+      "observedDisqualificationReasons": [
+        "PRICE_CEILING: Price $1.7100 exceeds $1.00 sniper ceiling",
+        "GOPLUS_AUDIT_REQUIRED: Verified GoPlus Security contract audit missing or incomplete (fail-closed block)",
+        "SECURITY_RISK: Contract risk score 100/100 exceeds 60 ceiling",
+        "MCAP_CEILING: Market cap $1.22B exceeds $150.00M ceiling"
+      ],
+      "candleBars": 0,
+      "priceChange1hPct": 0,
+      "priceChange24hPct": 0
+    },
+    {
+      "observedRunId": "run_1797711950313_eea084",
+      "symbol": "PEPE",
+      "chain": "Ethereum",
+      "contractAddress": "0x6982508145454Ce325dDbE47a25d4ec3d2311933",
+      "priceUsd": 0.00000414,
+      "liquidityUsd": 24112905,
+      "marketCapUsd": 1711131524,
+      "fdvUsd": 1711131524,
+      "volume24hUsd": 24112905,
+      "securityAuditStatus": "UNVERIFIED",
+      "securityRiskScore": 100,
+      "observedStatus": "DISQUALIFIED",
+      "observedCompositeScore": 0,
+      "observedDisqualificationReasons": [
+        "GOPLUS_AUDIT_REQUIRED: Verified GoPlus Security contract audit missing or incomplete (fail-closed block)",
+        "SECURITY_RISK: Contract risk score 100/100 exceeds 60 ceiling",
+        "LOW_TURNOVER_WATCH: Vol/Liq ratio 0.11x below 0.12x organic turnover floor",
+        "MCAP_CEILING: Market cap $1.71B exceeds $150.00M ceiling"
+      ],
+      "candleBars": 0,
+      "priceChange1hPct": 0,
+      "priceChange24hPct": 0
+    },
+    {
+      "observedRunId": "run_1797711950313_eea084",
+      "symbol": "AEON",
+      "chain": "Base",
+      "contractAddress": "0xBf8E8f0e8866a7052F948C16508644347c57aba3",
+      "priceUsd": 0.00004172,
+      "liquidityUsd": 516311,
+      "marketCapUsd": 4172346,
+      "fdvUsd": 4172346,
+      "volume24hUsd": 516311,
+      "securityAuditStatus": "UNVERIFIED",
+      "securityRiskScore": 100,
+      "observedStatus": "DISQUALIFIED",
+      "observedCompositeScore": 0,
+      "observedDisqualificationReasons": [
+        "GOPLUS_AUDIT_REQUIRED: Verified GoPlus Security contract audit missing or incomplete (fail-closed block)",
+        "SECURITY_RISK: Contract risk score 100/100 exceeds 60 ceiling"
+      ],
+      "candleBars": 0,
+      "priceChange1hPct": 0,
+      "priceChange24hPct": 0
+    },
+    {
+      "observedRunId": "run_1797711950313_eea084",
+      "symbol": "DRB",
+      "chain": "Base",
+      "contractAddress": "0x3ec2156D4c0A9CBdAB4a016633b7BcF6a8d68Ea2",
+      "priceUsd": 0.00009013,
+      "liquidityUsd": 812957,
+      "marketCapUsd": 8895375,
+      "fdvUsd": 8895375,
+      "volume24hUsd": 812957,
+      "securityAuditStatus": "VERIFIED",
+      "securityRiskScore": 5,
+      "observedStatus": "WATCH",
+      "observedCompositeScore": 49,
+      "observedDisqualificationReasons": [
+        "LOW_TURNOVER_WATCH: Vol/Liq ratio 0.07x below 0.12x organic turnover floor"
+      ],
+      "candleBars": 0,
+      "priceChange1hPct": 0,
+      "priceChange24hPct": 0
+    }
+  ]
+}
