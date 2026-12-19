@@ -52,6 +52,8 @@ import { TypewriterExecutionLogStream } from './TypewriterExecutionLog';
 import { TrailingStopMonitor } from './TrailingStopMonitor';
 import { riskControlEngine } from '../utils/riskControlEngine';
 import { haptic } from '../utils/hapticFeedback';
+import { deriveAuthDisplayState } from '../utils/authDisplayState';
+import { bitgetDiagnosticService } from '../utils/bitgetDiagnosticService';
 
 interface BitgetAutomationTerminalProps {
   snapshots?: GermSnapshot[];
@@ -149,6 +151,11 @@ export const BitgetAutomationTerminal: React.FC<BitgetAutomationTerminalProps> =
   const totalEquity = bitgetService.getTotalEquityUsd();
   const availableUsdt = bitgetService.getAvailableUsdt();
   const isRealAccount = bitgetService.getIsRealAccountActive();
+  // Audit v3.2 P0-A: every auth label and balance in this panel comes from one derived state.
+  const authState = deriveAuthDisplayState({
+    isRealAccount,
+    diagnosticStatus: bitgetDiagnosticService.getLastResult().status,
+  });
   const maskedKey = bitgetService.getMaskedKey();
   const vaultSource = bitgetService.getServerVaultSource();
 
@@ -371,7 +378,11 @@ if __name__ == "__main__":
                   ? 'bg-[#00FF41]/10 text-[#00FF41] border-[#00FF41]/40' 
                   : 'bg-[#D4AF37]/10 text-[#D4AF37] border-[#D4AF37]/40'
               }`}>
-                {isRealAccount ? '● LIVE ACCOUNT LINKED · ORDERS DISABLED' : '● SANDBOX SIMULATION'}
+                {authState.mode === 'LIVE'
+                  ? '● LIVE ACCOUNT LINKED · ORDERS DISABLED'
+                  : authState.mode === 'DEMO'
+                    ? '● SANDBOX SIMULATION'
+                    : '✕ STATE: DISCONNECTED (HANDSHAKE REQUIRED)'}
               </span>
               {vaultSource === 'SERVER_ENV_SECRET_VAULT' && (
                 <span className="px-2 py-0.5 bg-blue-500/10 text-blue-400 border border-blue-500/40 text-[10px] font-mono font-bold flex items-center gap-1">
@@ -419,12 +430,14 @@ if __name__ == "__main__":
                 </div>
               </div>
               <div className="text-lg font-bold text-white tracking-tight">
-                ${totalEquity.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                {authState.showBalance
+                  ? `$${totalEquity.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
+                  : '—'}
                 <span className="text-xs text-gray-400 font-normal ml-1">USD</span>
               </div>
               <div className="text-[10px] text-[#00FF41] flex items-center gap-1">
                 <span>{isRealAccount ? 'Available USDT:' : 'Demo USDT:'}</span>
-                <strong>${availableUsdt.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</strong>
+                <strong>{authState.showBalance ? `$${availableUsdt.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}` : '—'}</strong>
               </div>
             </div>
 

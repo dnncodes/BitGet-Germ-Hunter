@@ -164,6 +164,30 @@ export function computeLogReturnVolatility(
  *   alpha = y_bar - beta * x_bar
  *   sigma_e = sqrt( sum((y_t - y_hat_t)^2) / (n - 2) )
  */
+/**
+ * Audit v3.2 P0-B: sizing gate on the volatility estimate. The proxy fallback (no or few bars) is
+ * a bounded guess with a 7.5% floor, so it must never size an order. Requires verified bars and N >= 12.
+ */
+export const MIN_VERIFIED_VOL_BARS = 12;
+
+export function gateSizingOnVolatility(vol: { verified: boolean; sampleCount: number }): {
+  allowed: boolean;
+  sizeMultiplier: 0 | 1;
+  reason: string;
+} {
+  if (!vol.verified) {
+    return { allowed: false, sizeMultiplier: 0, reason: 'UNVERIFIED sigma: no verified OHLCV bars, sizing blocked' };
+  }
+  if (vol.sampleCount < MIN_VERIFIED_VOL_BARS) {
+    return {
+      allowed: false,
+      sizeMultiplier: 0,
+      reason: `UNVERIFIED sigma: N=${vol.sampleCount} < ${MIN_VERIFIED_VOL_BARS} bars, sizing blocked`,
+    };
+  }
+  return { allowed: true, sizeMultiplier: 1, reason: 'verified sigma' };
+}
+
 export function computeOlsLogRegression(
   closes: number[] | undefined,
   currentPrice: number

@@ -6,6 +6,7 @@ import {
 } from '../engine/scanTypes';
 import {
   computePositionSizingAndKelly,
+  gateSizingOnVolatility,
   formatCompactUsd,
   formatPriceUsd,
   isSnapshotStale,
@@ -250,7 +251,11 @@ export const BitgetQuantSniperConsole: React.FC<BitgetQuantSniperConsoleProps> =
   const sizing = useMemo(() => {
     if (!activeSnapshot) return null;
     const tp1Price = activeSnapshot.tradePlan.targetPrices[0]?.priceUsd;
-    return computePositionSizingAndKelly({
+    // Audit v3.2 P0-B: no order size without a verified volatility estimate (N >= 12 bars).
+    const volGate = gateSizingOnVolatility(
+      activeSnapshot.quantBreakdown.volatility ?? { verified: false, sampleCount: 0 }
+    );
+    const sized = computePositionSizingAndKelly({
       equityUsd: effectiveEquity,
       availableUsdtUsd: effectiveAvailableUsdt,
       maxRiskPct,
@@ -267,6 +272,7 @@ export const BitgetQuantSniperConsole: React.FC<BitgetQuantSniperConsoleProps> =
       dailyUnrealizedPnlUsd,
       maxDailyDrawdownPct,
     });
+    return volGate.allowed ? sized : { ...sized, finalPositionUsd: 0 };
   }, [
     activeSnapshot,
     effectiveEquity,
@@ -665,7 +671,7 @@ export const BitgetQuantSniperConsole: React.FC<BitgetQuantSniperConsoleProps> =
                 <div className="border border-[#232A35] bg-[#11151C] p-3 space-y-1">
                   <div className="text-[11px] text-slate-400 font-sans">Log-Return Volatility (σ)</div>
                   <div className="text-sm font-semibold text-white">
-                    {vol ? `${vol.scaledVolatilityPct.toFixed(2)}%` : 'N/A'}
+                    {vol?.verified ? `${vol.scaledVolatilityPct.toFixed(2)}%` : 'UNVERIFIED'}
                   </div>
                   <div className="text-[11px] text-slate-400">
                     s = {vol ? (vol.barLogStdDev * 100).toFixed(2) : '0'}%/h · N={vol?.sampleCount ?? 0} · {vol?.fatTailMultiplier ?? 1.25}x tail

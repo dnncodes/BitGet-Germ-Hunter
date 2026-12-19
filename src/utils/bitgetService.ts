@@ -24,6 +24,7 @@ import {
   interceptAndSanitizeBotRulesPayload,
   interceptAndSanitizeCancelOrderPayload
 } from './bitgetPayloadInterceptor';
+import { DiagnosticBackoff } from './diagnosticBackoff';
 
 const STORAGE_KEYS = {
   CREDENTIALS: 'gg_bitget_credentials_v1',
@@ -78,6 +79,8 @@ class BitgetService {
     lastChecked: Date.now()
   };
   private isRealAccountActive: boolean = false;
+  // Audit v3.2 P0-C: stop re-running the diagnostic every ping while it keeps failing.
+  private diagBackoff = new DiagnosticBackoff();
   private serverSessionToken = '';
   private serverVaultSource: string = 'NONE';
   private maskedKey: string = '';
@@ -413,13 +416,17 @@ class BitgetService {
    * ensuring it is ONLY requested after a verified Diagnostic Handshake passes.
    */
   public async fetchBitgetBalance(): Promise<number> {
+    // P0-C: while the handshake keeps failing, do not re-run it or re-log on every ping.
+    if (!this.diagBackoff.shouldAttempt()) return this.getAvailableUsdt();
+
     // 1. Run Diagnostic Handshake via bitgetDiagnosticService
     const diagnostic = await bitgetDiagnosticService.runDiagnostic();
-    
+
     // Diagnostic validation: Ensure status is not Disconnected (allow Protected or Sandbox fallback)
     const isDiagnosticAllowed = diagnostic.status === 'Protected' || (diagnostic.status as string) === 'Warning' || this.isRealAccountActive === false;
 
     if (!isDiagnosticAllowed && this.isRealAccountActive) {
+      this.diagBackoff.recordFailure();
       console.warn(`[Bitget Diagnostic] Connection diagnostic failed (${diagnostic.userMessage}). Live balance query suspended.`);
       this.addLog({
         level: 'warning',
@@ -427,6 +434,8 @@ class BitgetService {
       });
       return this.getAvailableUsdt();
     }
+
+    this.diagBackoff.recordSuccess();
 
     // 2. Diagnostic verified - retrieve live balance summary using encrypted transport headers
     try {
@@ -525,6 +534,8 @@ class BitgetService {
         }
 
         this.isRealAccountActive = true;
+        // New credentials are a new handshake: clear any backoff left by the old key.
+        this.diagBackoff.recordSuccess();
         this.maskedKey = maskedKey;
         this.connectionStatus = {
           status: 'connected',
