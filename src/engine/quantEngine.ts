@@ -288,12 +288,13 @@ export function computeStructuralTradePlan(
 
   const precision = safePrice >= 1 ? 4 : safePrice >= 0.01 ? 5 : 8;
   const maxStopCap = clamp(config.stopLossPct, 0.03, 0.35);
-  const sigmaPeriodFrac = clamp(volatility.scaledVolatilityPct / 100, 0.02, 1.5);
-  const volStopFrac = clamp(
-    config.stopSigmaMultiplier * sigmaPeriodFrac * 0.5,
-    0.035,
-    maxStopCap
-  );
+  // P0 (audit): an unverified fallback volatility must never tighten the stop or shape targets.
+  const sigmaPeriodFrac = volatility.verified
+    ? clamp(volatility.scaledVolatilityPct / 100, 0.02, 1.5)
+    : 0;
+  const volStopFrac = volatility.verified
+    ? clamp(config.stopSigmaMultiplier * sigmaPeriodFrac * 0.5, 0.035, maxStopCap)
+    : maxStopCap;
 
   // Structural support distance from OLS lower channel band and recent swing low
   const candidatesStopFracs: number[] = [volStopFrac];
@@ -1082,16 +1083,82 @@ export function evaluateAndScoreUniverse(
     );
     baseSnapshot.groundedNarrative = deterministicNarrative;
     baseSnapshot.qualScore = deterministicNarrative.qualScore;
-    baseSnapshot.compositeScore = Math.round(
-      clamp(
+    // P0 (audit): disqualified tokens and tokens with unverified critical inputs must not
+    // carry a composite score that looks like a ranking.
+    baseSnapshot.compositeScore = applyCompositeCompletenessCap({
+      status: baseSnapshot.status,
+      compositeScore:
         config.quantWeight * baseSnapshot.quantScore + config.qualWeight * baseSnapshot.qualScore,
-        0,
-        100
-      )
-    );
+      volatilityVerified: volatility.verified,
+      regressionVerified: regression.verified,
+      goPlusVerified: candidate.securityAuditStatus === 'VERIFIED',
+    }).compositeScore;
 
     return baseSnapshot;
   });
+}
+
+/** Composite ceiling applied when a critical input is unverified (audit P0: no full score on missing data). */
+export const INCOMPLETE_COMPOSITE_CAP = 49;
+
+export interface CompletenessInput {
+  status: GermSnapshot['status'];
+  compositeScore: number;
+  volatilityVerified: boolean;
+  regressionVerified: boolean;
+  goPlusVerified: boolean;
+}
+
+/**
+ * Hard-caps a composite score when GoPlus, volatility or regression inputs are unverified,
+ * and zeroes it for DISQUALIFIED tokens. Pure and deterministic.
+ */
+export function applyCompositeCompletenessCap(input: CompletenessInput): {
+  compositeScore: number;
+  capReason: string | null;
+} {
+  if (input.status === 'DISQUALIFIED') {
+    return { compositeScore: 0, capReason: 'DISQUALIFIED_GATES' };
+  }
+  const base = clamp(Math.round(input.compositeScore), 0, 100);
+  const reasons: string[] = [];
+  if (!input.goPlusVerified) reasons.push('GOPLUS_UNVERIFIED');
+  if (!input.volatilityVerified) reasons.push('VOLATILITY_UNVERIFIED');
+  if (!input.regressionVerified) reasons.push('REGRESSION_UNVERIFIED');
+  if (reasons.length === 0) return { compositeScore: base, capReason: null };
+  return {
+    compositeScore: Math.min(base, INCOMPLETE_COMPOSITE_CAP),
+    capReason: `INCOMPLETE: ${reasons.join(', ')}`,
+  };
+}
+
+export interface VerifiedCexMapping {
+  chainId: string;
+  contractAddress: string;
+  cexBase: string;
+}
+
+/**
+ * Bitget listing resolution (audit P0). A CEX ticker is never matched to a DEX token by symbol alone:
+ * a match requires a verified mapping of the same chain AND contract address to the CEX base asset.
+ */
+export function resolveBitgetListing(input: {
+  chainId: string;
+  contractAddress: string;
+  cexPriceBySymbol: Map<string, number>;
+  verifiedMappings?: VerifiedCexMapping[];
+}): { listed: boolean; secondaryPriceUsd: number | null } {
+  const chain = input.chainId.toLowerCase();
+  const address = input.contractAddress.toLowerCase();
+  const mapping = (input.verifiedMappings || []).find(
+    (m) => m.chainId.toLowerCase() === chain && m.contractAddress.toLowerCase() === address
+  );
+  if (!mapping) return { listed: false, secondaryPriceUsd: null };
+  const price = input.cexPriceBySymbol.get(mapping.cexBase.toUpperCase());
+  if (price === undefined || !Number.isFinite(price) || price <= 0) {
+    return { listed: false, secondaryPriceUsd: null };
+  }
+  return { listed: true, secondaryPriceUsd: price };
 }
 
 export function isSnapshotStale(snapshot: Pick<GermSnapshot, 'expiresAt'>, nowMs = Date.now()): boolean {
