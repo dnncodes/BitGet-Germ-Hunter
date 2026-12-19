@@ -28,6 +28,7 @@ function toCandidate(t: FixtureToken): RawTokenCandidate {
   const listing = resolveBitgetListing({
     chainId: t.chain,
     contractAddress: t.contractAddress,
+    decimals: 18,
     cexPriceBySymbol: BITGET_SPOT_PRICE_BY_BASE,
     verifiedMappings: [], // no verified chain+contract mapping exists yet
   });

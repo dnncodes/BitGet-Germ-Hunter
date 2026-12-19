@@ -1124,23 +1124,32 @@ export function evaluateAndScoreUniverse(
 export interface VerifiedCexMapping {
   chainId: string;
   contractAddress: string;
+  decimals: number;
   cexBase: string;
 }
 
 /**
  * Bitget listing resolution (audit P0). A CEX ticker is never matched to a DEX token by symbol alone:
- * a match requires a verified mapping of the same chain AND contract address to the CEX base asset.
+ * a match requires a verified mapping whose (chainId, contractAddress, decimals) all equal the DEX
+ * token's, and whose cexBase has a live Bitget price. Missing decimals never match.
  */
 export function resolveBitgetListing(input: {
   chainId: string;
   contractAddress: string;
+  decimals: number | null;
   cexPriceBySymbol: Map<string, number>;
   verifiedMappings?: VerifiedCexMapping[];
 }): { listed: boolean; secondaryPriceUsd: number | null } {
+  if (input.decimals === null || !Number.isInteger(input.decimals)) {
+    return { listed: false, secondaryPriceUsd: null };
+  }
   const chain = input.chainId.toLowerCase();
   const address = input.contractAddress.toLowerCase();
   const mapping = (input.verifiedMappings || []).find(
-    (m) => m.chainId.toLowerCase() === chain && m.contractAddress.toLowerCase() === address
+    (m) =>
+      m.chainId.toLowerCase() === chain &&
+      m.contractAddress.toLowerCase() === address &&
+      m.decimals === input.decimals
   );
   if (!mapping) return { listed: false, secondaryPriceUsd: null };
   const price = input.cexPriceBySymbol.get(mapping.cexBase.toUpperCase());

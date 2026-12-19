@@ -468,9 +468,11 @@ async function hydrateCandidates(
 
     // P0 (audit): a Bitget ticker is never matched to a DEX token by symbol alone. No verified
     // chain+contract to CEX mapping source exists yet, so no listing is claimed (fail-closed).
+    const dexDecimals = Number.isInteger(pair?.baseToken?.decimals) ? Number(pair.baseToken.decimals) : null;
     const bitgetListing = resolveBitgetListing({
       chainId: String(pair?.chainId || ''),
       contractAddress,
+      decimals: dexDecimals,
       cexPriceBySymbol: bitgetPriceBySymbol,
       verifiedMappings: [],
     });
