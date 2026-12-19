@@ -10,6 +10,7 @@ import {
 } from '../types/bitget';
 import { GoldenGerm, BitgetGermMarketSnapshot } from '../types';
 import { auth, getFirebaseIdToken, recordUserTrade } from '../firebase';
+import { normalizeCredential } from './credentialNormalize';
 import { memoryVault } from './cryptoVault';
 import { webCryptoVault } from './webCryptoVault';
 import { bitgetDiagnosticService } from './bitgetDiagnosticService';
@@ -469,7 +470,7 @@ class BitgetService {
     error?: string;
     hint?: string;
   }> {
-    const cleanStr = (s: any) => String(s || '').replace(/^["'`]|["'`]$/g, '').replace(/[\u200B-\u200D\uFEFF\u00A0\r\n\t]/g, '').trim();
+    const cleanStr = normalizeCredential;
     const apiKey = cleanStr(credentials.apiKey);
     const secretKey = cleanStr(credentials.secretKey);
     const passphrase = cleanStr(credentials.passphrase);

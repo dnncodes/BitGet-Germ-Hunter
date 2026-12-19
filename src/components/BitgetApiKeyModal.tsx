@@ -30,6 +30,7 @@ import { PasteButton } from './PasteButton';
 import { securityGateway, SecurityGatewayStatus } from '../utils/securityGatewayService';
 import { SecurityAuthGuardModal } from './SecurityAuthGuardModal';
 import { haptic } from '../utils/hapticFeedback';
+import { normalizeCredential } from '../utils/credentialNormalize';
 
 interface BitgetApiKeyModalProps {
   isOpen: boolean;
@@ -115,8 +116,9 @@ export const BitgetApiKeyModal: React.FC<BitgetApiKeyModalProps> = ({
 
   if (!isOpen) return null;
 
-  const cleanInput = (s: string) => s.replace(/^["'`]|["'`]$/g, '').replace(/[\u200B-\u200D\uFEFF\u00A0\r\n\t]/g, '').trim();
-  const cleanKeyOnly = (s: string) => s.replace(/^["'`]|["'`]$/g, '').replace(/[\u200B-\u200D\uFEFF\u00A0\s\r\n\t]/g, '').trim();
+  // One normaliser for every credential field (see utils/credentialNormalize.ts).
+  const cleanInput = normalizeCredential;
+  const cleanKeyOnly = normalizeCredential;
 
   const handleTestAndConnect = async (e?: React.FormEvent) => {
     if (e) e.preventDefault();
@@ -569,8 +571,8 @@ export const BitgetApiKeyModal: React.FC<BitgetApiKeyModalProps> = ({
                       label="Paste Key"
                       tooltip="Paste API Key from clipboard"
                     />
-                    <span className={apiKey.length === 34 ? "text-[#00FF41] font-bold" : apiKey.length > 0 ? "text-yellow-400" : "text-gray-500"}>
-                      {apiKey.length} / 34 chars {apiKey.length === 34 && "✓"}
+                    <span className={apiKey.length > 0 ? "text-[#00FF41]" : "text-gray-500"} title="Length after removing spaces, quotes and invisible characters">
+                      {apiKey.length} chars
                     </span>
                     <a
                       href="https://www.bitget.com/account/newapi"
@@ -587,7 +589,7 @@ export const BitgetApiKeyModal: React.FC<BitgetApiKeyModalProps> = ({
                   type="text"
                   value={apiKey}
                   onChange={(e) => setApiKey(cleanKeyOnly(e.target.value))}
-                  placeholder="Paste your 34-character Bitget API Key (e.g. bg_...)"
+                  placeholder="Paste your Bitget API Key (e.g. bg_...)"
                   className="w-full bg-black border border-[#333] focus:border-[#00FF41] px-3 py-2 text-xs font-mono text-white outline-none transition-colors"
                   required
                 />
@@ -605,8 +607,8 @@ export const BitgetApiKeyModal: React.FC<BitgetApiKeyModalProps> = ({
                       label="Paste Secret"
                       tooltip="Paste 64-char Secret Key from clipboard"
                     />
-                    <span className={secretKey.length === 64 ? "text-[#00FF41] font-bold text-[10px]" : secretKey.length > 0 ? "text-yellow-400 text-[10px]" : "text-gray-500 text-[10px]"}>
-                      {secretKey.length} / 64 chars {secretKey.length === 64 && "✓"}
+                    <span className={secretKey.length > 0 ? "text-[#00FF41] text-[10px]" : "text-gray-500 text-[10px]"} title="Length after removing spaces, quotes and invisible characters">
+                      {secretKey.length} chars
                     </span>
                   </div>
                 </div>

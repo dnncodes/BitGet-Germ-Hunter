@@ -73,7 +73,7 @@ export const Header: React.FC<HeaderProps> = ({
   const [availableUsdt, setAvailableUsdt] = useState<number>(bitgetService.getAvailableUsdt());
   const [isFetchingBalance, setIsFetchingBalance] = useState<boolean>(false);
   const [pendingReviewCount, setPendingReviewCount] = useState<number>(0);
-  const { user, isAdmin, isSigningIn, loginWithGoogle, logout } = useFirebase();
+  const { user, isAdmin, isSigningIn, authError, loginWithGoogle, logout } = useFirebase();
 
   useEffect(() => {
     reviewQueueService.getPending().then(items => setPendingReviewCount(items.length)).catch(() => {});
@@ -262,6 +262,7 @@ export const Header: React.FC<HeaderProps> = ({
                 </button>
               </div>
             ) : (
+              <>
               <button
                 id="btn-firebase-google-signin"
                 onClick={() => {
@@ -275,6 +276,16 @@ export const Header: React.FC<HeaderProps> = ({
                 <LogIn className="w-3.5 h-3.5 text-[#00FF41] shrink-0" />
                 <span className="hidden sm:inline text-xs font-bold">CLOUD SYNC</span>
               </button>
+              {authError && (
+                <span
+                  role="alert"
+                  data-testid="auth-error"
+                  className="max-w-[260px] text-[10px] leading-tight text-red-400 font-mono"
+                >
+                  {authError}
+                </span>
+              )}
+              </>
             )}
 
             <button

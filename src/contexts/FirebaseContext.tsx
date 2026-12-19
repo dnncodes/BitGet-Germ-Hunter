@@ -1,8 +1,11 @@
 import React, { createContext, useContext, useEffect, useState, useCallback, useRef } from 'react';
 import { User } from 'firebase/auth';
+import { describeAuthError } from '../utils/authErrors';
 import {
   subscribeToAuth,
   signInWithGoogle,
+  signInWithGoogleRedirect,
+  completeGoogleRedirect,
   signOutUser,
   testConnection,
   ensureAndLoadUserProfile,
@@ -47,6 +50,15 @@ export const FirebaseProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   const [firebaseConnected, setFirebaseConnected] = useState<boolean>(false);
   const [isSigningIn, setIsSigningIn] = useState<boolean>(false);
   const [authError, setAuthError] = useState<string | null>(null);
+
+  // Finish a redirect-based Google sign-in if one was started (popup-blocked fallback).
+  useEffect(() => {
+    completeGoogleRedirect().catch((err) => {
+      const info = describeAuthError(err);
+      console.error('Google redirect sign-in failed', info.code, err);
+      setAuthError(info.message);
+    });
+  }, []);
   const [watchlist, setWatchlist] = useState<FirestoreWatchlistItem[]>([]);
   const [trades, setTrades] = useState<FirestoreTradeRecord[]>([]);
 
@@ -124,8 +136,19 @@ export const FirebaseProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     setAuthError(null);
     try {
       await signInWithGoogle();
-    } catch (err: any) {
-      setAuthError(err?.message || 'Google sign-in popup could not complete.');
+    } catch (err) {
+      const info = describeAuthError(err);
+      console.error('Google sign-in failed', info.code, err);
+      if (info.canRetryWithRedirect) {
+        try {
+          await signInWithGoogleRedirect(); // leaves the page; completeGoogleRedirect() finishes it
+          return;
+        } catch (redirectErr) {
+          setAuthError(describeAuthError(redirectErr).message);
+        }
+      } else {
+        setAuthError(info.message);
+      }
     } finally {
       setIsSigningIn(false);
     }

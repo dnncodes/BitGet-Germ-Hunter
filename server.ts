@@ -35,6 +35,7 @@ import {
   saveUserRiskControlState,
 } from "./src/server/riskStore";
 import { closePool, ensureSchema } from "./src/server/db";
+import { normalizeCredential } from "./src/utils/credentialNormalize";
 
 dotenv.config();
 
@@ -48,6 +49,9 @@ app.use((_req, res, next) => {
   res.setHeader("X-Content-Type-Options", "nosniff");
   res.setHeader("X-XSS-Protection", "1; mode=block");
   res.setHeader("Referrer-Policy", "strict-origin-when-cross-origin");
+  // Firebase signInWithPopup needs to read the popup's window state; a strict same-origin
+  // opener policy breaks it. This keeps isolation while allowing the auth popup.
+  res.setHeader("Cross-Origin-Opener-Policy", "same-origin-allow-popups");
   next();
 });
 
@@ -1688,12 +1692,10 @@ setInterval(() => {
 }, 60 * 60 * 1000);
 
 // Helper to sanitize credential strings from quotes, zero-width chars, and hidden linebreaks
+// Same normaliser as the UI (src/utils/credentialNormalize.ts) so both sides agree on the key.
 function cleanCredential(str: any): string {
   if (!str) return "";
-  return String(str)
-    .replace(/^["'`]|["'`]$/g, '')
-    .replace(/[\u200B-\u200D\uFEFF\u00A0\s\r\n\t]/g, '')
-    .trim();
+  return normalizeCredential(str);
 }
 
 function cleanPassphrase(str: any): string {
@@ -2413,7 +2415,12 @@ app.post("/api/bitget/diagnostic", createRateLimiter(20, 60000), async (req, res
 // Bitget Credentials & Permissions Verifier with Live Asset Retrieval
 app.post("/api/bitget/verify", createRateLimiter(15, 60000), async (req, res) => {
   const verifiedUser = await authenticateExpressRequest(req);
-  if (!verifiedUser) return res.status(401).json({ success: false, code: "FIREBASE_AUTH_REQUIRED", error: "Sign in before verifying or saving exchange credentials." });
+  if (!verifiedUser) return res.status(401).json({
+    success: false,
+    code: "FIREBASE_AUTH_REQUIRED",
+    error: "Sign in before verifying or saving exchange credentials.",
+    hint: "Click CLOUD SYNC in the top bar to sign in with Google, then press Authenticate & Sync Balance again.",
+  });
   const sessionTokenHeader = (req.headers["x-bitget-session-token"] as string) || "";
   const creds = getBitgetCredentials(req.body || req, sessionTokenHeader, verifiedUser);
 
