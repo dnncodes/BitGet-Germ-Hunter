@@ -119,3 +119,57 @@ Verification: `npx tsc --noEmit` passes. `node --import tsx --test tests/*.test.
 - Telegram payload binding to a single `run_id` (section 4, item 5): needs a sample payload.
 - The brief's specific examples, such as the `$NVDAC` and `$CIRBTC` entries, the `+33,813%` CEX-DEX delta, and the `59.15x` VLV: not found in code, and no live data was available to reproduce them.
 - The 0.75 / 0.25 composite weights and all thresholds: they are configured values, not derived or calibrated. Their correctness needs the post-mortem dataset.
+
+## 8. Verification addendum (2026-12-19)
+
+### 8.1 Red-green proof (tests/auditP0.test.ts)
+Run on baseline 0075c2b (pre-fix) and on HEAD. Baseline run captured in a temporary worktree, since removed.
+
+| Test | Bug targeted | Baseline 0075c2b result | HEAD result |
+|---|---|---|---|
+| P0-3 unverified fallback volatility cannot tighten the stop | Fallback 4% vol sets the stop | FAIL `actual: 0.035, expected: 0.15` | PASS |
+| P0-3 control: verified low volatility tightens the stop | Over-correction guard | PASS (control) | PASS |
+| P0-2 DISQUALIFIED token composite is zero | Composite scored for disqualified tokens | FAIL `actual: 57, expected: 0` | PASS |
+| P0-2 live ranking path keeps DISQUALIFIED composite at zero | `applyCompositeRanking` recomputed composite | FAIL `actual: 57, expected: 0` | PASS |
+| P0-2 unverified GoPlus caps composite at 49 | No cap on missing GoPlus | FAIL `composite 53 must be capped at 49` | PASS |
+| Asset class: observed equity, wrapped BTC, stablecoin excluded | No denylist | FAIL `actual: 'QUALIFIED', expected: 'DISQUALIFIED'` (NVDAC) | PASS |
+
+Not runnable on baseline: tests/auditP0-newapi.test.ts (4 tests) imports `resolveBitgetListing` and `applyCompositeCompletenessCap`, which do not exist on 0075c2b. Those tests show no baseline result. The baseline bug behind the venue tests is shown in live evidence in section 8.2 (CLANKER).
+
+Result on HEAD: tests/auditP0.test.ts 6/6, tests/auditP0-newapi.test.ts 4/4, tests/auditReplay.test.ts 7/7. Full suite 45/45. `tsc --noEmit` clean.
+
+### 8.2 Contamination and Telegram binding
+**Step A, fixture replay** (tests/fixtures/audit-replay.json, values from live run run_1797711950313_eea084). Volume and 1h/24h price changes were not captured in the export and are set to neutral values; the fixture's "note" field says so.
+- Assertions 1a, 1b (exclusion before ranking): pass. NVDAC, CIRBTC, USDG are excluded by the asset-class denylist; MORPHO by the price ceiling.
+- Assertion 2 (ticker collision): pass. AEON (Base contract) has no listing and no divergence check.
+- Telegram parity: pass for all 7 tokens (price, liq, mcap, sigma, SL, TP1-3, run_id, clientOid).
+- Zero-bar sigma: DRB's fallback volatility is exactly 7.5%, the output of `max(abs1h*sqrt(h)*0.45, abs24h*0.65, 6.0) * 1.25`. Before the fix, Telegram printed "7.5% (est)". Now it prints `UNVERIFIED`.
+
+**Step B, live scans** (in-memory only, no DB or Telegram writes):
+
+| Run | Checkout | Universe | Qualified | Watch | Conflicted | Disqualified | Telegram parity | Notes |
+|---|---|---|---|---|---|---|---|---|
+| run_1797711950313_eea084 | HEAD (pre-denylist) | 56 | 0 | 1 | 0 | 55 | not run | `ohlcv_candles` DEGRADED 0/14 |
+| run_1797712212779_7eabb6 | HEAD (with denylist) | 56 | 0 | 1 | 0 | 55 | not run | `ohlcv_candles` OK 4/14; NVDAC, CIRBTC, USDG DISQUALIFIED |
+| run_1797712227797_be5a66 | HEAD (with denylist) | 19 | 0 | 0 | 0 | 19 | 19/19 | PARTIAL run |
+| run_1797711959419_f575d5 | 0075c2b baseline | 18 | 0 | 0 | 1 | 17 | not run | 17 DISQUALIFIED with composite > 0; CLANKER claimed Bitget |
+
+Universes differ between runs because discovery is live. Compare per-snapshot invariants, not counts.
+
+Baseline CLANKER evidence (run_1797711959419_f575d5): Solana DEX price 0.00000189, Bitget `CLANKERUSDT` 8.7, ratio ~4.6 million. The baseline matched by ticker, claimed `Bitget` as a listing, and recorded `sourceDivergencePct: 200` (the value is capped). The token was CONFLICTED only because the divergence gate caught it. HEAD claims no listing for it.
+
+Known consequence: with no verified mapping source, the divergence check is off for every token. The scanner now loses that cross-check until a mapping source exists.
+
+### 8.3 New findings from this verification
+- **P0 (fixed):** `applyCompositeRanking` in the live path recomputed composite scores and bypassed the P0-2 cap. Found by the red-green run on the live path. Fixed by routing it through `applyCompositeCompletenessCap` (src/engine/groundedNarrative.ts). The cap now lives in src/engine/compositeCap.ts so the two modules do not form a cycle.
+- **P1 (fixed):** Outbound Telegram printed the fallback volatility as a number labelled "(est)". Its value is a floor artifact (`6.0 * 1.25 = 7.5`). Now prints `UNVERIFIED`. The UI still shows the number (P1-8, open).
+- **P0 (partly fixed):** Asset-class exclusion relied on the price ceiling and GoPlus by accident. Added an explicit contract-address denylist (`EXCLUDED_ASSET_CONTRACTS`) for the three observed cases. This is an observed-case list, not a classifier. Other equities, wrapped assets and stablecoins are not covered.
+- **Open:** OHLCV candles were 0/14 in one run and 4/14 in another. Most volatility is UNVERIFIED, so most stops use the maximum cap.
+- **Open:** No per-provider circuit breaker exists (P1-9). Not implemented here.
+- **Open:** GoPlus outage policy and win-probability calibration (P0-4, P0-5) are product decisions.
+
+### 8.4 What was not verified
+- The brief's `+33,797%` figure and `59.15x` VLV were not reproduced. The closest observed evidence is the CLANKER ratio above and the AEON 347x ratio (DEX 0.00004172 vs Bitget 0.01449).
+- Volume and 1h/24h price-change inputs for the replay fixture were not captured, so the replay does not test the volume-to-liquidity gate on real values.
+- Telegram was not dispatched. Parity was checked on formatter output only, not on delivered messages.
+- The UI rendering of the threshold figures (P1-11) was not re-checked in this pass.
