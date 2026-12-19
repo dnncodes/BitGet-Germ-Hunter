@@ -10,7 +10,15 @@ import type { Request } from 'express';
 const GOOGLE_CERTS_URL =
   'https://www.googleapis.com/robot/v1/metadata/x509/securetoken@system.gserviceaccount.com';
 
-const ADMIN_EMAILS = new Set(['thengigidavid@gmail.com', 'dnncodes@gmail.com']);
+// Admin accounts come from the ADMIN_EMAILS environment variable (comma-separated), never from source code.
+export function getAdminEmails(): Set<string> {
+  return new Set(
+    String(process.env.ADMIN_EMAILS || '')
+      .split(',')
+      .map((e) => e.trim().toLowerCase())
+      .filter(Boolean)
+  );
+}
 
 interface FirebaseAppletConfig {
   projectId: string;
@@ -130,7 +138,7 @@ export async function verifyFirebaseIdToken(rawToken: string): Promise<VerifiedF
 
     const email = typeof payload.email === 'string' ? payload.email.toLowerCase() : null;
     const emailVerified = payload.email_verified === true;
-    const isAdmin = Boolean(email && emailVerified && ADMIN_EMAILS.has(email));
+    const isAdmin = Boolean(email && emailVerified && getAdminEmails().has(String(email).toLowerCase()));
 
     return {
       uid: payload.sub,

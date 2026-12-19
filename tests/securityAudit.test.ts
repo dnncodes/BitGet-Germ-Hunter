@@ -12,8 +12,9 @@ import {
   createDefaultRiskControlState,
   evaluateUserExecutionGate,
   loadUserRiskControlState,
-  sanitizeFirestoreDocId,
-} from '../src/server/firestoreRiskStore';
+  sanitizeClientOid,
+} from '../src/server/riskStore';
+import { __setPoolForTests } from '../src/server/db';
 import bitgetProxyHandler from '../api/bitget/proxy';
 import { placeSpotOrder, cancelSpotOrder } from '../src/utils/bitgetSigner';
 import { securityGateway } from '../src/utils/securityGatewayService';
@@ -334,9 +335,8 @@ test('risk state reads fail closed when Firestore is unavailable instead of retu
   }
 });
 
-test('live-order risk reads reject a missing Firestore document instead of using a default state', async () => {
-  const originalFetch = globalThis.fetch;
-  globalThis.fetch = (async () => new Response('{}', { status: 404 })) as typeof fetch;
+test('live-order risk reads reject a missing database row instead of using a default state', async () => {
+  __setPoolForTests({ query: async () => ({ rows: [], rowCount: 0 }) } as any);
 
   try {
     await assert.rejects(
@@ -347,10 +347,10 @@ test('live-order risk reads reject a missing Firestore document instead of using
         isAdmin: false,
         rawToken: 'synthetic-firebase-token-long-enough',
       }, { requirePersisted: true }),
-      /HTTP 404/i
+      /not been persisted/i
     );
   } finally {
-    globalThis.fetch = originalFetch;
+    __setPoolForTests(null);
   }
 });
 
@@ -380,7 +380,7 @@ test('order idempotency claims fail closed when durable Firestore create is unav
         orderId: '',
       }
     );
-    assert.deepEqual(result, { claimed: false, duplicate: false, persistedToFirestore: false });
+    assert.deepEqual(result, { claimed: false, duplicate: false, persisted: false });
   } finally {
     globalThis.fetch = originalFetch;
   }
@@ -395,9 +395,9 @@ test('browser-local MFA bypass codes never unlock the security gateway', () => {
   assert.equal(securityGateway.getStatus().isSessionUnlocked, false);
 });
 
-test('sanitizeFirestoreDocId and CSV formula neutralizer prevent path traversal and spreadsheet injection', () => {
-  assert.equal(sanitizeFirestoreDocId('../users/victim/secrets'), '___users_victim_secrets');
-  assert.ok(!sanitizeFirestoreDocId('a/b/c?x=1').includes('/'));
+test('sanitizeClientOid and CSV formula neutralizer prevent path traversal and spreadsheet injection', () => {
+  assert.equal(sanitizeClientOid('../users/victim/secrets'), '___users_victim_secrets');
+  assert.ok(!sanitizeClientOid('a/b/c?x=1').includes('/'));
 
   assert.equal(sanitizeCsvFormulaValue('=CMD|\' /C calc\'!A0'), "'=CMD|' /C calc'!A0");
   assert.equal(sanitizeCsvFormulaValue('+2+3'), "'+2+3");
