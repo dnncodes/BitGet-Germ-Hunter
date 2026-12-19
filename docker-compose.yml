@@ -1,5 +1,5 @@
 # Production stack: app (Node) -> PostgreSQL.
-# The app listens only on 127.0.0.1:3000 of the host. The host's nginx terminates HTTPS
+# The app listens only on 127.0.0.1:3002 of the host. The host's nginx terminates HTTPS
 # and proxies to it (see deploy/nginx/dnn.solforbs.com.conf). The database is not published.
 #
 # Run with the production env file, e.g.:
@@ -16,7 +16,7 @@ services:
       PORT: "3000"
       DATABASE_URL: postgres://${POSTGRES_USER}:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB}
     ports:
-      - "127.0.0.1:3000:3000"
+      - "127.0.0.1:3002:3000"
     depends_on:
       db:
         condition: service_healthy
